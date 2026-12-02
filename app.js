@@ -2352,7 +2352,7 @@ const LIVE_ROWS = 180;
 const MIC_HINT = '탭하면 마이크를 켭니다';
 const MIC_BLOCKED = '미니앱 보안상 실시간 마이크는 차단되어 녹음 파일 업로드·시뮬레이터로 동작합니다. 실시간 마이크는 웹 링크에서 이용할 수 있습니다.';
 const MIC_DENIED = '마이크 권한이 허용되지 않았습니다. 주소창의 마이크 권한을 허용으로 바꾼 뒤 다시 눌러 주세요.';
-const MIC_FAIL = '마이크를 열 수 없습니다. 다른 앱이 마이크를 쓰고 있는지 확인해 주세요.';
+const MIC_FAIL = '실시간 마이크를 열 수 없습니다. 이 브라우저가 지원하지 않거나, 다른 앱이 마이크를 쓰고 있을 수 있습니다.';
 const LIVE_W8 = hamming(320);
 const LIVE_W16 = hamming(512);
 
