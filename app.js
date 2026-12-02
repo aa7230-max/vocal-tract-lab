@@ -1,0 +1,3302 @@
+/* ============================================================
+   성대·발성 랩 — engine
+   Source-filter vocal synthesizer, YIN pitch tracking,
+   LPC formant analysis, spectrogram, and 2D anatomy rendering.
+   All code original to this app; no external libraries.
+   ============================================================ */
+(() => {
+'use strict';
+
+/* ---------------- small helpers ---------------- */
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const TAU = Math.PI * 2;
+
+const SHARP = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+function freqToMidi(f) { return 69 + 12 * Math.log2(f / 440); }
+function midiToFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+function noteInfo(f) {
+  const m = freqToMidi(f);
+  const near = Math.round(m);
+  const cents = Math.round((m - near) * 100);
+  const name = SHARP[((near % 12) + 12) % 12];
+  const oct = Math.floor(near / 12) - 1;
+  return { name, oct, cents, midi: near, label: name + oct };
+}
+function noteLabel(f) { return !f || !isFinite(f) ? '—' : noteInfo(f).label; }
+function fmtHz(f) { return !f || !isFinite(f) ? '—' : (f < 100 ? f.toFixed(1) : f.toFixed(0)) + ' Hz'; }
+function fmtTime(t) {
+  if (!isFinite(t) || t < 0) t = 0;
+  const m = Math.floor(t / 60), s = t - m * 60;
+  return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1);
+}
+function rmsOf(x) {
+  let s = 0;
+  for (let i = 0; i < x.length; i++) s += x[i] * x[i];
+  return Math.sqrt(s / Math.max(1, x.length));
+}
+function median(arr) {
+  const a = Array.from(arr).filter((v) => isFinite(v)).sort((p, q) => p - q);
+  return a.length ? a[a.length >> 1] : 0;
+}
+function std(arr) {
+  if (arr.length < 2) return 0;
+  let m = 0;
+  for (const v of arr) m += v;
+  m /= arr.length;
+  let s = 0;
+  for (const v of arr) s += (v - m) * (v - m);
+  return Math.sqrt(s / (arr.length - 1));
+}
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+/* ---------------- voice model constants ---------------- */
+const VOWELS = {
+  a: { sym: 'ɑ', kr: '아', f: [730, 1090, 2440, 3300, 4200], height: 0.10, front: 0.05, round: 0.00, jaw: 1.00 },
+  e: { sym: 'e', kr: '에', f: [530, 1840, 2480, 3300, 4200], height: 0.55, front: 0.85, round: 0.00, jaw: 0.55 },
+  i: { sym: 'i', kr: '이', f: [270, 2290, 3010, 3400, 4200], height: 0.95, front: 1.00, round: 0.00, jaw: 0.22 },
+  o: { sym: 'o', kr: '오', f: [570, 840, 2410, 3200, 4200], height: 0.50, front: 0.12, round: 0.92, jaw: 0.50 },
+  u: { sym: 'u', kr: '우', f: [300, 870, 2240, 3200, 4200], height: 0.90, front: 0.08, round: 1.00, jaw: 0.18 },
+};
+const BWS = [78, 96, 128, 160, 200];
+const FAMP = [1.0, 0.72, 0.46, 0.28, 0.18];
+
+const REGISTERS = {
+  M1: { name: '흉성', code: 'M1', oq: 0.58, tilt: 1.05, breath: 0.008, amp: 1.00, thin: 0.38, shift: 0.000, bw: 0.00 },
+  M2: { name: '두성', code: 'M2', oq: 0.78, tilt: 1.45, breath: 0.022, amp: 0.84, thin: 0.66, shift: 0.045, bw: 0.12 },
+  F:  { name: '가성', code: 'F',  oq: 0.93, tilt: 2.00, breath: 0.060, amp: 0.56, thin: 0.88, shift: 0.085, bw: 0.26 },
+};
+const REG_KR = { M1: '흉성 M1', M2: '두성 M2', F: '가성' };
+
+/* ---------------- math: sine table, FFT, resample ---------------- */
+const SIN_N = 4096;
+const SIN_TAB = new Float32Array(SIN_N + 1);
+for (let i = 0; i <= SIN_N; i++) SIN_TAB[i] = Math.sin((TAU * i) / SIN_N);
+function fsin(x) {
+  let p = x * (SIN_N / TAU);
+  p -= Math.floor(p / SIN_N) * SIN_N;
+  const i = p | 0, fr = p - i;
+  return SIN_TAB[i] + (SIN_TAB[i + 1] - SIN_TAB[i]) * fr;
+}
+
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      let t = re[i]; re[i] = re[j]; re[j] = t;
+      t = im[i]; im[i] = im[j]; im[j] = t;
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = -TAU / len;
+    const wr = Math.cos(ang), wi = Math.sin(ang);
+    const half = len >> 1;
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < half; k++) {
+        const ai = i + k, bi = ai + half;
+        const xr = re[bi] * cr - im[bi] * ci;
+        const xi = re[bi] * ci + im[bi] * cr;
+        re[bi] = re[ai] - xr; im[bi] = im[ai] - xi;
+        re[ai] += xr; im[ai] += xi;
+        const nr = cr * wr - ci * wi;
+        ci = cr * wi + ci * wr;
+        cr = nr;
+      }
+    }
+  }
+}
+
+function hamming(n) {
+  const w = new Float32Array(n);
+  for (let i = 0; i < n; i++) w[i] = 0.54 - 0.46 * Math.cos((TAU * i) / (n - 1));
+  return w;
+}
+
+function resample(x, srIn, srOut) {
+  if (Math.abs(srIn - srOut) < 1) return x;
+  const ratio = srOut / srIn;
+  const outLen = Math.max(1, Math.floor(x.length * ratio));
+  const out = new Float32Array(outLen);
+  if (ratio < 1) {
+    const taps = 33, fc = 0.45 * ratio;
+    const h = new Float32Array(taps);
+    let sum = 0;
+    for (let i = 0; i < taps; i++) {
+      const n = i - (taps - 1) / 2;
+      const s = n === 0 ? 2 * fc : Math.sin(TAU * fc * n) / (Math.PI * n);
+      const w = 0.54 - 0.46 * Math.cos((TAU * i) / (taps - 1));
+      h[i] = s * w; sum += h[i];
+    }
+    for (let i = 0; i < taps; i++) h[i] /= sum;
+    const mid = (taps - 1) / 2;
+    for (let i = 0; i < outLen; i++) {
+      const center = i / ratio;
+      const base = Math.floor(center - mid);
+      let acc = 0;
+      for (let k = 0; k < taps; k++) {
+        const idx = base + k;
+        if (idx >= 0 && idx < x.length) acc += x[idx] * h[k];
+      }
+      out[i] = acc;
+    }
+  } else {
+    for (let i = 0; i < outLen; i++) {
+      const pos = i / ratio, i0 = pos | 0, fr = pos - i0;
+      out[i] = lerp(x[i0] || 0, x[i0 + 1] || 0, fr);
+    }
+  }
+  return out;
+}
+
+/* ---------------- LPC (Levinson–Durbin) ---------------- */
+function lpcCoeffs(x, order) {
+  const r = new Float64Array(order + 1);
+  for (let k = 0; k <= order; k++) {
+    let s = 0;
+    for (let i = k; i < x.length; i++) s += x[i] * x[i - k];
+    r[k] = s;
+  }
+  if (r[0] < 1e-9) return null;
+  const a = new Float64Array(order + 1);
+  const tmp = new Float64Array(order + 1);
+  a[0] = 1;
+  let err = r[0];
+  for (let i = 1; i <= order; i++) {
+    let acc = r[i];
+    for (let j = 1; j < i; j++) acc += a[j] * r[i - j];
+    const k = acc / err;
+    if (!isFinite(k)) break;
+    for (let j = 0; j < i; j++) tmp[j] = a[j];
+    for (let j = 1; j < i; j++) a[j] = tmp[j] - k * tmp[i - j];
+    a[i] = -k;
+    err *= 1 - k * k;
+    if (err <= 1e-12) break;
+  }
+  return a;
+}
+
+/* LPC envelope in dB over a frequency grid */
+function lpcEnvelope(a, freqs, sr, out) {
+  for (let fi = 0; fi < freqs.length; fi++) {
+    const w = (TAU * freqs[fi]) / sr;
+    let re = 0, im = 0;
+    for (let k = 0; k < a.length; k++) {
+      const ph = w * k;
+      re += a[k] * Math.cos(ph);
+      im -= a[k] * Math.sin(ph);
+    }
+    const mag = Math.hypot(re, im);
+    out[fi] = -20 * Math.log10(Math.max(mag, 1e-9));
+  }
+  return out;
+}
+
+/* ---------------- LPC roots -> formant poles (Durand–Kerner) ---------------- */
+function polyRoots(coefs) {
+  const p = coefs.length - 1;
+  const roots = [];
+  for (let k = 0; k < p; k++) {
+    const ang = (TAU * k) / p + 0.35;
+    roots.push({ re: 0.86 * Math.cos(ang), im: 0.86 * Math.sin(ang) });
+  }
+  const evalPoly = (z) => {
+    let re = 0, im = 0;
+    for (let i = 0; i < coefs.length; i++) {
+      const c = coefs[i];
+      const nr = re * z.re - im * z.im + c;
+      const ni = re * z.im + im * z.re;
+      re = nr; im = ni;
+    }
+    return { re, im };
+  };
+  for (let iter = 0; iter < 40; iter++) {
+    let maxd = 0;
+    for (let i = 0; i < p; i++) {
+      const num = evalPoly(roots[i]);
+      let dr = 1, di = 0;
+      for (let j = 0; j < p; j++) {
+        if (j === i) continue;
+        const ar = roots[i].re - roots[j].re, ai = roots[i].im - roots[j].im;
+        const nr = dr * ar - di * ai, ni = dr * ai + di * ar;
+        dr = nr; di = ni;
+      }
+      const den = dr * dr + di * di;
+      if (den < 1e-18) continue;
+      const qr = (num.re * dr + num.im * di) / den;
+      const qi = (num.im * dr - num.re * di) / den;
+      roots[i].re -= qr;
+      roots[i].im -= qi;
+      const d = Math.hypot(qr, qi);
+      if (d > maxd) maxd = d;
+    }
+    if (maxd < 1e-7) break;
+  }
+  return roots;
+}
+
+function formantPoles(a, sr) {
+  const coefs = Array.from(a);
+  const roots = polyRoots(coefs);
+  const poles = [];
+  for (const z of roots) {
+    const mag = Math.hypot(z.re, z.im);
+    if (mag <= 0.35 || mag >= 1.0) continue;
+    let f = (Math.atan2(z.im, z.re) * sr) / TAU;
+    if (f < 0) f = -f;
+    if (f > sr / 2 - 100) continue;
+    const bw = (-Math.log(mag) * sr) / Math.PI;
+    if (f > 140 && f < 4800 && bw < 900) {
+      if (!poles.length || Math.abs(poles[poles.length - 1].f - f) > 1) poles.push({ f, bw });
+    }
+  }
+  poles.sort((p, q) => p.f - q.f);
+  return poles;
+}
+
+/* cepstrally smoothed spectral envelope -> formants (robust on harmonic voices) */
+function cepstralFormants(seg, sr, f0) {
+  const N = seg.length;
+  if (N < 512) return null;
+  const re = new Float64Array(N), im = new Float64Array(N);
+  for (let i = 0; i < N; i++) { re[i] = seg[i]; im[i] = 0; }
+  fft(re, im);
+  const half = N / 2;
+  const cr = new Float64Array(N), ci = new Float64Array(N);
+  for (let b = 0; b < half; b++) {
+    const v = Math.log(Math.hypot(re[b], im[b]) + 1e-9);
+    cr[b] = v; ci[b] = 0;
+    if (b > 0) cr[N - b] = v;
+  }
+  fft(cr, ci); /* this is the (real) cepstrum times N */
+  const q = Math.round(clamp(sr * 0.45 / Math.max(70, f0 || 200), sr * 0.0007, sr * 0.0022));
+  for (let i = q; i < N - q; i++) { cr[i] = 0; ci[i] = 0; }
+  fft(cr, ci);
+  const env = new Float32Array(half);
+  for (let b = 0; b < half; b++) env[b] = cr[b] / N;
+  const freqs = new Float32Array(half);
+  for (let b = 0; b < half; b++) freqs[b] = (b * sr) / N;
+  return pickFormants(env, freqs);
+}
+
+
+/* pick the candidate triple that best matches a vowel prototype and the previous frame */
+function tripleScore(t, prev) {
+  let dmin = Infinity;
+  for (const k in VOWELS) {
+    const v = VOWELS[k];
+    const d =
+      Math.pow(Math.log2(t[0] / v.f[0]) / 0.24, 2) +
+      Math.pow(Math.log2(t[1] / v.f[1]) / 0.24, 2) +
+      0.45 * Math.pow(Math.log2(t[2] / v.f[2]) / 0.24, 2);
+    if (d < dmin) dmin = d;
+  }
+  let dp = 0;
+  if (prev) {
+    dp = Math.pow(Math.log2(t[0] / prev.f1) / 0.3, 2) + Math.pow(Math.log2(t[1] / prev.f2) / 0.3, 2);
+  }
+  return Math.sqrt(dmin) + 0.45 * Math.sqrt(dp);
+}
+
+function chooseTriple(cands, prev) {
+  let best = null, bs = Infinity;
+  for (const c of cands) {
+    if (!c) continue;
+    const s = tripleScore(c, prev);
+    if (s < bs) { bs = s; best = c; }
+  }
+  return best;
+}
+
+/* choose F1..F3 from the pole set, staying close to the previous frame */
+function selectFormants(poles, prev) {
+  if (!poles.length) return null;
+  const cand = poles.filter((p) => p.bw < 900 && p.f > 170 && p.f < 4300);
+  if (cand.length < 3) return null;
+  let best = null, bs = Infinity;
+  for (let a = 0; a < cand.length - 2; a++) {
+    const f1 = cand[a].f;
+    if (f1 > 1200) continue;
+    for (let b = a + 1; b < cand.length - 1; b++) {
+      const f2 = cand[b].f;
+      if (f2 < f1 + 150 || f2 > 3400) continue;
+      for (let c = b + 1; c < cand.length; c++) {
+        const f3 = cand[c].f;
+        if (f3 < f2 + 160 || f3 > 4400) continue;
+        const t = [f1, f2, f3];
+        let s = tripleScore(t, prev);
+        s += (cand[a].bw + cand[b].bw + cand[c].bw) / 3000;
+        if (s < bs) { bs = s; best = t; }
+      }
+    }
+  }
+  return best;
+}
+
+/* pick formants F1..F3 from an LPC envelope */
+function pickFormants(env, freqs) {
+  const n = env.length;
+  const peaks = [];
+  for (let i = 1; i < n - 1; i++) {
+    const rising = env[i] > env[i - 1];
+    const falling = env[i] >= env[i + 1];
+    const plateau = env[i] === env[i - 1] && env[i] > env[i + 1];
+    if ((rising && falling) || plateau) {
+      let lo = env[i], hi = env[i];
+      for (let j = Math.max(0, i - 12); j <= Math.min(n - 1, i + 12); j++) {
+        if (env[j] < lo) lo = env[j];
+        if (env[j] > hi) hi = env[j];
+      }
+      const y0 = env[i - 1], y1 = env[i], y2 = env[i + 1];
+      const den = y0 - 2 * y1 + y2;
+      const d = Math.abs(den) > 1e-9 ? clamp((0.5 * (y0 - y2)) / den, -0.5, 0.5) : 0;
+      const df = freqs[1] - freqs[0];
+      peaks.push({ f: freqs[i] + d * df, db: y1, prom: hi - lo });
+    }
+  }
+  const best = (lo, hi, minProm) => {
+    let b = null;
+    for (const p of peaks) {
+      if (p.f >= lo && p.f <= hi && p.prom >= minProm && (!b || p.db > b.db)) b = p;
+    }
+    return b;
+  };
+  let p1 = best(180, 1150, 1.2);
+  let p2 = best(Math.max(650, p1 ? p1.f + 150 : 650), 3300, 1.2);
+  let p3 = best(Math.max(1400, p2 ? p2.f + 180 : 1400), 4400, 1.0);
+  if (!p1 || !p2 || !p3) {
+    const bandMax = (lo, hi) => {
+      let bi = -1, bv = -Infinity;
+      for (let i = 0; i < n; i++) {
+        if (freqs[i] >= lo && freqs[i] <= hi && env[i] > bv) { bv = env[i]; bi = i; }
+      }
+      return bi >= 0 ? { f: freqs[bi], db: bv } : null;
+    };
+    if (!p1) p1 = bandMax(180, 1150);
+    if (!p1) return null;
+    if (!p2) p2 = bandMax(Math.max(650, p1.f + 150), 3300);
+    if (!p2) return null;
+    if (!p3) p3 = bandMax(Math.max(1400, p2.f + 180), 4400);
+    if (!p3) return null;
+  }
+  return [p1.f, p2.f, p3.f];
+}
+
+/* ---------------- YIN pitch detection ---------------- */
+function yinFrame(x, off, W, sr, fmin, fmax) {
+  const tauMin = Math.max(2, Math.floor(sr / fmax));
+  const tauMax = Math.min(W - 6, Math.ceil(sr / fmin));
+  const d = new Float64Array(tauMax + 2);
+  for (let tau = 1; tau <= tauMax + 1; tau++) {
+    let s = 0;
+    const n = Math.min(W - tau, x.length - off - tau);
+    for (let j = 0; j < n; j++) {
+      const df = x[off + j] - x[off + j + tau];
+      s += df * df;
+    }
+    d[tau] = s;
+  }
+  const cm = new Float64Array(tauMax + 2);
+  cm[0] = 1;
+  let running = 0;
+  for (let tau = 1; tau <= tauMax + 1; tau++) {
+    running += d[tau];
+    cm[tau] = running > 1e-12 ? (d[tau] * tau) / running : 1;
+  }
+  let best = -1;
+  for (let tau = tauMin; tau <= tauMax; tau++) {
+    if (cm[tau] < 0.14) {
+      while (tau + 1 <= tauMax && cm[tau + 1] < cm[tau]) tau++;
+      best = tau;
+      break;
+    }
+  }
+  if (best < 0) {
+    let m = Infinity;
+    for (let tau = tauMin; tau <= tauMax; tau++) {
+      if (cm[tau] < m) { m = cm[tau]; best = tau; }
+    }
+  }
+  if (best < tauMin) return { f0: 0, clarity: 0 };
+  const y0 = cm[best - 1], y1 = cm[best], y2 = cm[best + 1];
+  const den = y0 - 2 * y1 + y2;
+  const shift = Math.abs(den) > 1e-9 ? clamp((0.5 * (y0 - y2)) / den, -0.6, 0.6) : 0;
+  const tau = best + shift;
+  return { f0: sr / tau, clarity: clamp(1 - y1, 0, 1) };
+}
+
+/* pitch for one frame: YIN, then a narrow re-run around the candidate
+   to keep high sung notes from folding to a neighbour harmonic */
+function trackPitch(x, off, W, sr, fmin, fmax) {
+  const y = yinFrame(x, off, W, sr, fmin, fmax);
+  if (!(y.clarity > 0.45) || !(y.f0 > 0)) return { f0: 0, clarity: 0 };
+  let f0 = y.f0, conf = y.clarity;
+  if (f0 > 320) {
+    const lo = Math.max(140, f0 / 1.5);
+    const hi = Math.min(1400, f0 * 1.5);
+    const y2 = yinFrame(x, off, W, sr, lo, hi);
+    if (y2.clarity > conf * 0.82 && Math.abs(1200 * Math.log2(y2.f0 / f0)) < 90) {
+      f0 = y2.f0;
+      conf = Math.max(conf, y2.clarity);
+    }
+  }
+  return { f0, clarity: conf };
+}
+
+/* H1-H2: level difference (dB) between the first two harmonics of a voiced frame */
+function h1h2FromSpectrum(spec, col, bins, binHz, f0) {
+  if (!(f0 > 0) || col < 0) return null;
+  if (f0 * 2 > (bins - 2) * binHz) return null;
+  const peak = (f) => {
+    const b0 = Math.max(1, Math.round(f / binHz));
+    let mx = -200;
+    for (let b = b0 - 1; b <= b0 + 1; b++) {
+      if (b < 1 || b >= bins) continue;
+      const v = spec[col * bins + b];
+      if (v > mx) mx = v;
+    }
+    return mx;
+  };
+  const a1 = peak(f0), a2 = peak(f0 * 2);
+  if (a1 < -180 || a2 < -180) return null;
+  return clamp(a1 - a2, -30, 40);
+}
+
+/* ---------------- vibrato / stability ---------------- */
+function vibratoStats(frames, fps) {
+  const runs = [];
+  let cur = [];
+  for (const fr of frames) {
+    if (fr.f0 > 0 && fr.conf > 0.45) cur.push(fr);
+    else { if (cur.length) runs.push(cur); cur = []; }
+  }
+  if (cur.length) runs.push(cur);
+  if (!runs.length) return null;
+  runs.sort((a, b) => b.length - a.length);
+  const run = runs[0];
+  if (run.length < Math.max(10, fps * 0.35)) return null;
+  const mid = median(run.map((f) => f.f0));
+  const cents = run.map((f) => 1200 * Math.log2(f.f0 / mid));
+  const n = cents.length;
+  let S0 = n, S1 = 0, S2 = 0, S3 = 0, S4 = 0, T0 = 0, T1 = 0, T2 = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / fps, t2 = t * t;
+    S1 += t; S2 += t2; S3 += t2 * t; S4 += t2 * t2;
+    T0 += cents[i]; T1 += cents[i] * t; T2 += cents[i] * t2;
+  }
+  const det3 = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  const A = [[S0, S1, S2], [S1, S2, S3], [S2, S3, S4]];
+  const D = det3(A) || 1e-9;
+  const abc = [T0, T1, T2].map((rhs, k) => {
+    const M = A.map((row, r) => row.map((v, c) => (c === k ? rhs : v)));
+    return det3(M) / D;
+  });
+  const det = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / fps;
+    det[i] = cents[i] - (abc[0] + abc[1] * t + abc[2] * t * t);
+  }
+  const sorted = det.slice().sort((a, b) => a - b);
+  const p2 = sorted[Math.floor(sorted.length * 0.02)];
+  const p98 = sorted[Math.floor(sorted.length * 0.98)];
+  const depth = (p98 - p2) / 2;
+  let zc = 0;
+  for (let i = 1; i < det.length; i++) if ((det[i - 1] < 0) !== (det[i] < 0)) zc++;
+  const dur = run.length / fps;
+  const rate = dur > 0 ? zc / (2 * dur) : 0;
+  const rough = det.map((v, i) => {
+    const a = det[Math.max(0, i - 1)], b = det[Math.min(det.length - 1, i + 1)];
+    return v - (a + b) / 2;
+  });
+  const mad = median(rough.map((v) => Math.abs(v))) * 1.4826;
+  return { rate, depth, dur, rough: mad, medianF0: mid };
+}
+
+/* vibrato for irregularly sampled live frames: detrend a one-second moving
+   average, then scan 2.5-9.5 Hz with a least-squares sine fit. This does not
+   alias the way a fixed-interval zero-crossing count does at ~20 fps. */
+function vibratoScan(frames) {
+  const n = frames.length;
+  if (n < 16) return null;
+  const mid = median(frames.map((f) => f.f0));
+  if (!(mid > 0)) return null;
+  const t0 = frames[0].t;
+  const span = frames[n - 1].t - t0;
+  if (!(span > 1)) return null;
+  const y = frames.map((f) => 1200 * Math.log2(f.f0 / mid));
+  const dt = span / (n - 1);
+  const w = Math.max(2, Math.round(1 / Math.max(dt, 0.005)));
+  const y2 = new Array(n);
+  for (let i = 0; i < n; i++) {
+    let sum = 0, c = 0;
+    const lo = Math.max(0, i - Math.floor(w / 2));
+    const hi = Math.min(n - 1, i + Math.floor(w / 2));
+    for (let k = lo; k <= hi; k++) { sum += y[k]; c++; }
+    y2[i] = y[i] - (c ? sum / c : 0);
+  }
+  let bestF = 0, bestD = 0, bestA = 0, bestB = 0;
+  for (let f = 2.5; f <= 9.5001; f += 0.1) {
+    let a = 0, b = 0;
+    for (let i = 0; i < n; i++) {
+      const ph = TAU * f * (frames[i].t - t0);
+      a += y2[i] * Math.cos(ph);
+      b += y2[i] * Math.sin(ph);
+    }
+    a = (2 * a) / n; b = (2 * b) / n;
+    const d = Math.hypot(a, b);
+    if (d > bestD) { bestD = d; bestF = f; bestA = a; bestB = b; }
+  }
+  const rough = median(y2.map((v) => Math.abs(v))) * 1.4826;
+  return { rate: bestF, depth: bestD, dur: span, rough, medianF0: mid, a: bestA, b: bestB };
+}
+
+/* ---------------- spectrogram / analysis ---------------- */
+const ANALYSIS_SR = 16000;
+const MAX_DUR = 30;
+
+async function analyzeBuffer(samples, sr, onProgress) {
+  const durFull = samples.length / sr;
+  const dur = Math.min(MAX_DUR, durFull);
+  const nKeep = Math.min(samples.length, Math.floor(dur * sr));
+  const mono = samples.subarray(0, nKeep);
+  const ds = resample(mono, sr, ANALYSIS_SR);
+  const asr = ANALYSIS_SR;
+  const W = 512, HOP = 160, BINS = W / 2 + 1;
+  const nCols = Math.max(1, Math.floor((ds.length - W) / HOP) + 1);
+  const win = hamming(W);
+  const spec = new Float32Array(nCols * BINS);
+  const re = new Float64Array(W), im = new Float64Array(W);
+  const loDb = new Float32Array(nCols), hiDb = new Float32Array(nCols);
+  const wavePeaks = [];
+  let maxDb = -200;
+
+  const binHz = asr / W;
+  const b1000 = Math.round(1000 / binHz);
+  const b2000 = Math.round(2000 / binHz);
+  const b4000 = Math.round(4000 / binHz);
+
+  for (let c = 0; c < nCols; c++) {
+    const off = c * HOP;
+    for (let i = 0; i < W; i++) { re[i] = (ds[off + i] || 0) * win[i]; im[i] = 0; }
+    fft(re, im);
+    let lo = 0, hi = 0;
+    for (let b = 0; b < BINS; b++) {
+      const mag = Math.hypot(re[b], im[b]);
+      const db = 20 * Math.log10(mag / (W * 0.25) + 1e-9);
+      spec[c * BINS + b] = db;
+      if (b <= b1000) lo += mag * mag;
+      if (b >= b2000 && b <= b4000) hi += mag * mag;
+    }
+    loDb[c] = 10 * Math.log10(lo + 1e-12);
+    hiDb[c] = 10 * Math.log10(hi + 1e-12);
+    if (c > 0 && (c % 2) === 0) {
+      let mn = 0, mx = 0;
+      for (let i = 0; i < HOP; i++) {
+        const s = ds[off - HOP + i] || 0;
+        if (s < mn) mn = s; if (s > mx) mx = s;
+      }
+      wavePeaks.push(mn, mx);
+    }
+    if ((c & 127) === 0) {
+      onProgress && onProgress(0.05 + 0.35 * c / nCols, '스펙트로그램 계산 중');
+      await tick();
+    }
+  }
+  for (let i = 0; i < spec.length; i++) if (spec[i] > maxDb) maxDb = spec[i];
+
+  /* pitch + formant frames */
+  const hopP = 320;
+  const nFrames = Math.max(1, Math.floor((ds.length - 900) / hopP) + 1);
+  const frames = new Array(nFrames);
+  const pW = 900;
+  const freqs = [];
+  for (let f = 150; f <= 4600; f += 10) freqs.push(f);
+  const env = new Float32Array(freqs.length);
+  let prevF = null;
+  const preEmph = new Float32Array(ds.length);
+  preEmph[0] = ds[0];
+  for (let i = 1; i < ds.length; i++) preEmph[i] = ds[i] - 0.97 * ds[i - 1];
+  const fW = 256, fWin = hamming(fW);
+  const asr8 = 8000;
+  const ds8 = resample(ds, asr, asr8);
+  const pe8 = new Float32Array(ds8.length);
+  pe8[0] = ds8[0];
+  for (let i = 1; i < ds8.length; i++) pe8[i] = ds8[i] - 0.97 * ds8[i - 1];
+  const cW = 512, cWin = hamming(cW);
+
+  for (let i = 0; i < nFrames; i++) {
+    const off = i * hopP;
+    const t = (off + pW / 2) / asr;
+    const seg = ds.subarray(off, Math.min(ds.length, off + pW));
+    const level = rmsOf(seg);
+
+    let f0 = 0, conf = 0;
+    if (level > 0.004) {
+      const y = trackPitch(ds, off, pW, asr, 60, 1250);
+      if (y.clarity > 0.45) { f0 = y.f0; conf = y.clarity; }
+    }
+
+
+    const seg2 = new Float32Array(fW);
+    const fOff8 = clamp(Math.round(off / 2) - 32, 0, Math.max(0, pe8.length - fW));
+    for (let k = 0; k < fW; k++) seg2[k] = (pe8[fOff8 + k] || 0) * fWin[k];
+    const cOff = clamp(off, 0, Math.max(0, preEmph.length - cW));
+    const segC = new Float32Array(cW);
+    for (let k = 0; k < cW; k++) segC[k] = (preEmph[cOff + k] || 0) * cWin[k];
+    let f1 = 0, f2 = 0, f3 = 0;
+    const a = lpcCoeffs(seg2, 14);
+    if (a) {
+      const candP = selectFormants(formantPoles(a, asr8), prevF);
+      const candC = cepstralFormants(segC, asr, f0);
+      let pf = chooseTriple([candP, candC], prevF);
+      if (!pf) {
+        lpcEnvelope(a, freqs, asr8, env);
+        pf = pickFormants(env, freqs);
+      }
+      if (pf) { f1 = pf[0]; f2 = pf[1]; f3 = pf[2]; prevF = { f1, f2, f3 }; }
+    }
+
+    const cIdx = clamp(Math.round((off + pW / 2 - W / 2) / HOP), 0, nCols - 1);
+    const bright = hiDb[cIdx] - loDb[cIdx];
+    const h1h2 = h1h2FromSpectrum(spec, cIdx, BINS, binHz, f0);
+
+    frames[i] = { t, f0, conf, level, f1, f2, f3, bright, h1h2 };
+    if ((i & 31) === 0) {
+      onProgress && onProgress(0.4 + 0.55 * i / nFrames, '음높이·포먼트 추적 중');
+      await tick();
+    }
+  }
+
+  /* median smoothing of f0 and formants over time */
+  for (let i = 0; i < frames.length; i++) {
+    const win3 = [];
+    for (let j = i - 1; j <= i + 1; j++) if (j >= 0 && j < frames.length && frames[j].f0 > 0) win3.push(frames[j].f0);
+    if (frames[i].f0 > 0 && win3.length >= 2) {
+      const m = median(win3);
+      if (Math.abs(1200 * Math.log2(m / frames[i].f0)) > 60) frames[i].f0 = m;
+    }
+  }
+  for (const key of ['f1', 'f2', 'f3']) {
+    const raw = frames.map((f) => f[key]);
+    for (let i = 0; i < frames.length; i++) {
+      const win3 = [];
+      for (let j = i - 2; j <= i + 2; j++) if (j >= 0 && j < frames.length && raw[j] > 0) win3.push(raw[j]);
+      if (win3.length >= 2) frames[i][key] = median(win3);
+    }
+  }
+
+  const fps = asr / hopP;
+  const vib = vibratoStats(frames, fps);
+  const voiced = frames.filter((f) => f.f0 > 0 && f.conf > 0.5);
+  const f0min = voiced.length ? Math.min(...voiced.map((f) => f.f0)) : 0;
+  const f0max = voiced.length ? Math.max(...voiced.map((f) => f.f0)) : 0;
+  const f0avg = voiced.length ? voiced.reduce((s, f) => s + f.f0, 0) / voiced.length : 0;
+  const formFrames = frames.filter((f) => f.f1 > 150 && f.f2 > f.f1 && f.f3 > f.f2);
+  const f1 = formFrames.length ? median(formFrames.map((f) => f.f1)) : 0;
+  const f2 = formFrames.length ? median(formFrames.map((f) => f.f2)) : 0;
+  const f3 = formFrames.length ? median(formFrames.map((f) => f.f3)) : 0;
+  const hVals = frames.filter((f) => f.f0 > 0 && f.h1h2 != null).map((f) => f.h1h2);
+  const h1h2 = hVals.length >= 3 ? median(hVals) : null;
+  const cms = 35000;
+  let vtl = 0;
+  if (f1 > 0 && f2 > 0 && f3 > 0) {
+    vtl = (cms / (4 * f1) + (3 * cms) / (4 * f2) + (5 * cms) / (4 * f3)) / 3;
+  }
+  let vowel = null;
+  if (f1 > 0 && f2 > 0) vowel = nearestVowel(f1, f2);
+
+  const dbAvg = 20 * Math.log10(Math.max(1e-6, rmsOf(mono)));
+
+  onProgress && onProgress(1, '완료');
+  return {
+    frames, fps, nFrames,
+    spec: { data: spec, cols: nCols, bins: BINS, hop: HOP, win: W, sr: asr, maxDb },
+    wavePeaks: new Float32Array(wavePeaks),
+    waveHop: HOP * 2,
+    sr, dur, durFull, trimmed: durFull > MAX_DUR,
+    summary: {
+      f0min, f0max, f0avg, vib,
+      f1, f2, f3,
+      vtl,
+      vowel,
+      db: dbAvg,
+      voicedDur: voiced.length / fps,
+      nVoiced: voiced.length,
+      h1h2,
+    },
+  };
+}
+
+/* nearest cardinal vowel in (log F1, log F2) space */
+function nearestVowel(f1, f2) {
+  let best = null, bd = Infinity;
+  for (const key in VOWELS) {
+    const v = VOWELS[key];
+    const d = Math.pow(Math.log2(f1 / v.f[0]) / 0.32, 2) + Math.pow(Math.log2(f2 / v.f[1]) / 0.36, 2);
+    if (d < bd) { bd = d; best = { key, ...v, dist: Math.sqrt(d) }; }
+  }
+  return best;
+}
+
+/* ---------------- formant synthesizer (source–filter) ---------------- */
+function formantGain(f, formants) {
+  let g = 0;
+  for (let i = 0; i < formants.length; i++) {
+    const fc = formants[i][0], bw = formants[i][1], amp = formants[i][2];
+    const r = f / fc;
+    const den = Math.sqrt((1 - r * r) * (1 - r * r) + Math.pow((r * bw) / fc, 2));
+    g += amp / Math.max(den, 1e-3);
+  }
+  return g;
+}
+
+function synthesize(sim) {
+  const sr = 44100;
+  const dur = sim.dur || 2.8;
+  const n = Math.floor(dur * sr);
+  const out = new Float32Array(n);
+  const v = VOWELS[sim.vowel] || VOWELS.a;
+  const reg = REGISTERS[sim.register] || REGISTERS.M2;
+  const f0 = midiToFreq(sim.midi);
+
+  const formants = [];
+  for (let i = 0; i < 5; i++) {
+    const shift = i === 0 ? reg.shift : reg.shift * 0.55;
+    formants.push([v.f[i] * (1 + shift), BWS[i] * (1 + reg.bw), FAMP[i]]);
+  }
+  if (sim.nasal) {
+    formants.push([280, 130, 0.30]);
+    formants[0][2] *= 0.72;
+  }
+
+  const K = Math.max(1, Math.min(48, Math.floor(7200 / f0)));
+  const amps = new Float64Array(K + 1);
+  let maxA = 0;
+  for (let k = 1; k <= K; k++) {
+    const f = f0 * k;
+    const src = Math.pow(k, -reg.tilt);
+    const a = src * formantGain(f, formants);
+    amps[k] = a;
+    if (a > maxA) maxA = a;
+  }
+  if (maxA > 0) for (let k = 1; k <= K; k++) amps[k] /= maxA;
+
+  const vibOn = !!sim.vib;
+  const vibRate = sim.vibRate || 5.5;
+  const vibDepth = sim.vibDepth == null ? 60 : sim.vibDepth;
+  const attack = Math.floor(0.055 * sr);
+  const release = Math.floor(0.16 * sr);
+  const envAt = (i) => {
+    let e = 1;
+    if (i < attack) e = 0.5 - 0.5 * Math.cos((Math.PI * i) / attack);
+    if (i > n - release) e *= 0.5 - 0.5 * Math.cos((Math.PI * (n - i)) / release);
+    return e;
+  };
+
+  let phase = 0;
+  let noiseLp = 0;
+  let peak = 0;
+  const ampScale = reg.amp;
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    let f = f0;
+    if (vibOn && vibDepth > 0) {
+      const ramp = clamp((t - 0.22) / 0.45, 0, 1);
+      f *= Math.pow(2, (vibDepth / 1200) * Math.sin(TAU * vibRate * t) * ramp);
+    }
+    f *= 1 + 0.0016 * Math.sin(TAU * 3.3 * t) + 0.0011 * Math.sin(TAU * 7.1 * t + 1.2);
+    phase += (TAU * f) / sr;
+    let s = 0;
+    for (let k = 1; k <= K; k++) {
+      const a = amps[k];
+      if (a < 0.0025) continue;
+      s += a * fsin(k * phase);
+    }
+    const nz = Math.random() * 2 - 1;
+    noiseLp += (nz - noiseLp) * 0.55;
+    s = s * ampScale + (noiseLp * 0.7 + nz * 0.3) * reg.breath * 6;
+    s *= envAt(i);
+    out[i] = s;
+    const ab = Math.abs(s);
+    if (ab > peak) peak = ab;
+  }
+  const norm = peak > 0 ? 0.88 / peak : 0;
+  for (let i = 0; i < n; i++) out[i] *= norm;
+  return out;
+}
+
+/* 16-bit PCM WAV from a mono float buffer */
+function encodeWav(samples, sr, title) {
+  const n = samples.length;
+  const bytes = 44 + n * 2;
+  const buf = new ArrayBuffer(bytes);
+  const view = new DataView(buf);
+  const str = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  str(0, 'RIFF'); view.setUint32(4, bytes - 8, true); str(8, 'WAVE');
+  str(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true); view.setUint32(24, sr, true);
+  view.setUint32(28, sr * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  str(36, 'data'); view.setUint32(40, n * 2, true);
+  let off = 44;
+  for (let i = 0; i < n; i++) {
+    const s = clamp(samples[i], -1, 1);
+    view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    off += 2;
+  }
+  void title;
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+/* register tendency from pitch, spectral slope and H1-H2.
+   H1-H2 (level of the first harmonic over the second) is the standard cue for
+   how open the glottis is: large H1-H2 means a breathier, more open setting
+   (head voice / falsetto), a small or negative value means pressed chest voice.
+   It depends on vowel and pitch, so it is used as a correction on the slope rule
+   and the result reads as a tendency, not a measurement. */
+function registerGuess(f0, bright, h1h2) {
+  if (!(f0 > 0)) return 'M2';
+  const b = isFinite(bright) ? bright : -26;
+  const h = h1h2 != null && isFinite(h1h2) ? h1h2 : null;
+  let g;
+  if (f0 < 330) g = b > -21 ? 'M1' : 'M2';
+  else if (f0 < 560) g = b > -27 ? 'M2' : 'F';
+  else g = 'F';
+  if (h != null) {
+    if (h > 18 && g !== 'F') g = 'F';
+    else if (h < -4 && g === 'F') g = 'M2';
+  }
+  return g;
+}
+
+/* register used for the current sounding frame */
+function frameRegister(fr, mode, sim) {
+  if (!fr) return mode === 'sim' ? sim.register : 'M2';
+  if (mode === 'sim') return sim.register;
+  return fr.reg || registerGuess(fr.f0, fr.bright, fr.h1h2);
+}
+
+/* ============================================================
+   View 1 — glottis, top-down stroboscopic view
+   ============================================================ */
+const GL = {
+  tissue: '#12303f',
+  tissueDark: '#081b26',
+  foldDeep: '#8a2c46',
+  foldMid: '#cf5c7d',
+  foldEdge: '#ffc9d8',
+  lumen: '#0a0409',
+};
+
+function drawGlottis(g, W, H, st) {
+  const p = st.phase % 1;
+  const reg = REGISTERS[st.reg] || REGISTERS.M2;
+  const oq = reg.oq;
+  let open01;
+  if (p < oq) open01 = 0.5 * (1 - Math.cos((Math.PI * p) / oq));
+  else open01 = 0.5 * (1 + Math.cos((Math.PI * (p - oq)) / (1 - oq)));
+  open01 = clamp(open01, 0, 1);
+  const lvl = clamp(st.level == null ? 0.6 : st.level, 0.08, 1);
+
+  g.clearRect(0, 0, W, H);
+  const cx = W / 2;
+  const cy = H * 0.5;
+  const ry = Math.min(H * 0.42, W * 0.36);
+  const rx = ry * 0.86;
+  const openQ = open01;
+
+  /* backdrop */
+  const bg = g.createRadialGradient(cx, cy, ry * 0.2, cx, cy, Math.max(W, H) * 0.75);
+  bg.addColorStop(0, '#0d2733');
+  bg.addColorStop(0.55, '#071620');
+  bg.addColorStop(1, '#030a0f');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, W, H);
+
+  /* fine radial ticks, like an endoscope bezel */
+  g.save();
+  g.translate(cx, cy);
+  g.strokeStyle = 'rgba(120,200,215,0.055)';
+  g.lineWidth = 1;
+  for (let i = 0; i < 60; i++) {
+    const a = (i / 60) * TAU;
+    const r1 = ry * 1.16, r2 = ry * (i % 5 === 0 ? 1.24 : 1.20);
+    g.beginPath();
+    g.moveTo(Math.cos(a) * r1, Math.sin(a) * r1 * 1.05);
+    g.lineTo(Math.cos(a) * r2, Math.sin(a) * r2 * 1.05);
+    g.stroke();
+  }
+  g.restore();
+
+  /* laryngeal vestibule wall */
+  g.save();
+  g.translate(cx, cy);
+  const wall = g.createRadialGradient(0, 0, ry * 0.5, 0, 0, ry * 1.12);
+  wall.addColorStop(0, 'rgba(40,96,116,0.55)');
+  wall.addColorStop(0.7, 'rgba(18,58,74,0.72)');
+  wall.addColorStop(1, 'rgba(8,30,40,0.2)');
+  g.fillStyle = wall;
+  g.beginPath();
+  g.ellipse(0, 0, rx * 1.16, ry * 1.2, 0, 0, TAU);
+  g.fill();
+  g.restore();
+
+  g.save();
+  g.translate(cx, cy);
+
+  const taper = (y) => Math.pow(Math.max(0, Math.cos((y * Math.PI) / 2)), 0.5);
+  const gapMax = rx * 0.34 * (0.42 + 0.58 * lvl) * (0.15 + 0.85 * openQ);
+  const waveAmp = rx * 0.05 * (0.25 + 0.75 * openQ) * (0.5 + 0.5 * lvl);
+  const nSeg = 54;
+  const edgeX = (y, s) => {
+    const gap = gapMax * taper(y);
+    const wave = waveAmp * Math.sin(TAU * 1.4 * p - y * 2.1) * taper(y);
+    return s * Math.max(0.6, gap + wave);
+  };
+
+  /* lumen between the folds */
+  g.beginPath();
+  for (let i = 0; i <= nSeg; i++) {
+    const y = -1 + (2 * i) / nSeg;
+    const x = edgeX(y, 1);
+    i === 0 ? g.moveTo(x, y * ry) : g.lineTo(x, y * ry);
+  }
+  for (let i = nSeg; i >= 0; i--) {
+    const y = -1 + (2 * i) / nSeg;
+    const x = edgeX(y, -1);
+    g.lineTo(x, y * ry);
+  }
+  g.closePath();
+  const lum = g.createLinearGradient(0, -ry, 0, ry);
+  lum.addColorStop(0, '#1a0710');
+  lum.addColorStop(0.45, '#080309');
+  lum.addColorStop(1, '#12060c');
+  g.fillStyle = lum;
+  g.fill();
+  g.strokeStyle = 'rgba(255,180,200,0.10)';
+  g.lineWidth = 1;
+  g.stroke();
+
+  /* subglottal glow + air */
+  if (openQ > 0.05) {
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    const gl = g.createRadialGradient(0, ry * 0.55, 2, 0, ry * 0.55, ry * 0.9);
+    gl.addColorStop(0, `rgba(120,230,255,${0.10 * openQ})`);
+    gl.addColorStop(1, 'rgba(120,230,255,0)');
+    g.fillStyle = gl;
+    g.fillRect(-rx, -ry, rx * 2, ry * 2);
+    g.restore();
+    g.strokeStyle = `rgba(150,235,255,${0.16 * openQ})`;
+    g.lineWidth = 1.2;
+    for (let k = 0; k < 4; k++) {
+      const yy = ry * (0.95 - ((st.t * 0.35 + k * 0.25) % 1) * 0.9);
+      const w = gapMax * 0.55 * taper(clamp(yy / ry, -1, 1));
+      g.beginPath();
+      g.moveTo(-w, yy + 4);
+      g.lineTo(0, yy - 3);
+      g.lineTo(w, yy + 4);
+      g.stroke();
+    }
+  }
+
+  /* the two folds */
+  for (const s of [-1, 1]) {
+    g.beginPath();
+    let started = false;
+    for (let i = 0; i <= nSeg; i++) {
+      const y = -1 + (2 * i) / nSeg;
+      const ox = s * rx * 0.94 * Math.sqrt(Math.max(0, 1 - y * y * 0.97));
+      const x = ox + s * 0.5;
+      if (!started) { g.moveTo(x, y * ry); started = true; } else g.lineTo(x, y * ry);
+    }
+    for (let i = nSeg; i >= 0; i--) {
+      const y = -1 + (2 * i) / nSeg;
+      g.lineTo(edgeX(y, s), y * ry);
+    }
+    g.closePath();
+    const grad = g.createLinearGradient(s * rx, 0, 0, 0);
+    grad.addColorStop(0, GL.foldDeep);
+    grad.addColorStop(0.55, '#b64362');
+    grad.addColorStop(0.86, GL.foldMid);
+    grad.addColorStop(1, GL.foldEdge);
+    g.fillStyle = grad;
+    g.fill();
+
+    /* medial mucosal edge */
+    g.beginPath();
+    for (let i = 0; i <= nSeg; i++) {
+      const y = -1 + (2 * i) / nSeg;
+      const x = edgeX(y, s);
+      i === 0 ? g.moveTo(x, y * ry) : g.lineTo(x, y * ry);
+    }
+    g.strokeStyle = 'rgba(255,214,226,0.75)';
+    g.lineWidth = 1.6;
+    g.stroke();
+
+    /* wet highlight on the cover */
+    g.save();
+    g.globalCompositeOperation = 'screen';
+    g.beginPath();
+    g.ellipse(s * rx * 0.46, -ry * 0.22, rx * 0.18, ry * 0.3, s * 0.18, 0, TAU);
+    const hl = g.createRadialGradient(s * rx * 0.46, -ry * 0.22, 1, s * rx * 0.46, -ry * 0.22, rx * 0.3);
+    hl.addColorStop(0, 'rgba(255,220,232,0.20)');
+    hl.addColorStop(1, 'rgba(255,220,232,0)');
+    g.fillStyle = hl;
+    g.fill();
+    g.restore();
+  }
+
+  /* arytenoids (posterior) */
+  for (const s of [-1, 1]) {
+    const ax = s * rx * 0.19, ay = ry * 0.88;
+    g.beginPath();
+    g.ellipse(ax, ay, rx * 0.13, rx * 0.09, 0, 0, TAU);
+    const ag = g.createRadialGradient(ax - s * 4, ay - 3, 1, ax, ay, rx * 0.16);
+    ag.addColorStop(0, '#e79fb2');
+    ag.addColorStop(1, '#8c3550');
+    g.fillStyle = ag;
+    g.fill();
+  }
+
+  /* closed phase: contact line */
+  if (openQ < 0.08) {
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    const a = (0.08 - openQ) / 0.08;
+    g.strokeStyle = `rgba(255,236,242,${0.5 * a})`;
+    g.lineWidth = 2.2;
+    g.shadowColor = 'rgba(255,190,215,0.8)';
+    g.shadowBlur = 10;
+    g.beginPath();
+    g.moveTo(0, -ry * 0.72);
+    g.lineTo(0, ry * 0.7);
+    g.stroke();
+    g.restore();
+  }
+
+  g.restore();
+
+  /* labels */
+  g.save();
+  g.fillStyle = 'rgba(150,200,215,0.55)';
+  g.font = '600 9px Pretendard, system-ui, sans-serif';
+  g.textAlign = 'center';
+  g.fillText('앞 (전)', cx, cy - ry - 12);
+  g.fillText('뒤 (후)', cx, cy + ry + 18);
+  if (W > 290) {
+    g.textAlign = 'left';
+    g.fillStyle = 'rgba(150,200,215,0.42)';
+    g.fillText('성대 점막', cx + rx * 0.72, cy - ry * 0.55);
+    g.strokeStyle = 'rgba(150,200,215,0.22)';
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(cx + rx * 0.7, cy - ry * 0.47);
+    g.lineTo(cx + rx * 0.42, cy - ry * 0.24);
+    g.stroke();
+  }
+  g.restore();
+
+  return openQ;
+}
+
+/* ============================================================
+   View 2 — sagittal vocal tract
+   ============================================================ */
+const SG = { w: 1000, h: 620 };
+
+function pathTable(pts) {
+  const seg = [];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const dx = pts[i][0] - pts[i - 1][0], dy = pts[i][1] - pts[i - 1][1];
+    const len = Math.hypot(dx, dy);
+    seg.push({ a: pts[i - 1], b: pts[i], len, start: total, dx: dx / (len || 1), dy: dy / (len || 1) });
+    total += len;
+  }
+  return { seg, total };
+}
+function samplePath(tab, u) {
+  const d = clamp(u, 0, 1) * tab.total;
+  for (const s of tab.seg) {
+    if (d <= s.start + s.len) {
+      const k = (d - s.start) / (s.len || 1);
+      return { x: lerp(s.a[0], s.b[0], k), y: lerp(s.a[1], s.b[1], k), dx: s.dx, dy: s.dy };
+    }
+  }
+  const last = tab.seg[tab.seg.length - 1];
+  return { x: last.b[0], y: last.b[1], dx: last.dx, dy: last.dy };
+}
+
+const ORAL_PATH = pathTable([
+  [548, 430], [534, 406], [520, 380], [510, 352], [514, 326], [534, 312],
+  [572, 306], [620, 304], [672, 305], [722, 310], [758, 318], [786, 328],
+]);
+const NASAL_PATH = pathTable([
+  [506, 300], [500, 280], [512, 260], [540, 244], [584, 234], [634, 230],
+  [686, 232], [736, 238], [768, 250],
+]);
+const AIRWAY_PATH = pathTable([
+  [552, 470], [540, 440], [528, 408], [518, 372], [512, 340], [518, 318], [540, 309], [580, 305], [640, 304], [700, 307], [748, 314], [782, 326],
+]);
+
+function drawSagittal(g, W, H, st) {
+  const v = st.vowel || VOWELS.a;
+  const VIEW = { x0: 320, y0: 70, x1: 980, y1: 590 };
+  const vw = VIEW.x1 - VIEW.x0, vh = VIEW.y1 - VIEW.y0;
+  const scale = Math.min(W / vw, H / vh);
+  const ox = (W - vw * scale) / 2 - VIEW.x0 * scale;
+  const oy = (H - vh * scale) / 2 - VIEW.y0 * scale;
+  const X = (x) => ox + x * scale;
+  const Y = (y) => oy + y * scale;
+  const sc = scale;
+
+  const h = v.height, fr = v.front, rd = v.round, jaw = v.jaw;
+  const drop = jaw * 26;
+  const level = clamp(st.level == null ? 0.6 : st.level, 0.05, 1);
+
+  g.clearRect(0, 0, W, H);
+  const bg = g.createRadialGradient(W * 0.6, H * 0.45, 10, W * 0.5, H * 0.5, Math.max(W, H) * 0.95);
+  bg.addColorStop(0, '#0c2734');
+  bg.addColorStop(0.62, '#071620');
+  bg.addColorStop(1, '#03090e');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, W, H);
+
+  g.save();
+  g.strokeStyle = 'rgba(120,200,215,0.04)';
+  g.lineWidth = 1;
+  for (let x = 400; x <= VIEW.x1; x += 100) {
+    g.beginPath(); g.moveTo(X(x), 0); g.lineTo(X(x), H); g.stroke();
+  }
+  for (let y = 100; y <= VIEW.y1; y += 100) {
+    g.beginPath(); g.moveTo(0, Y(y)); g.lineTo(W, Y(y)); g.stroke();
+  }
+  g.restore();
+
+  const curve = (moves) => {
+    g.beginPath();
+    g.moveTo(X(moves[0][0]), Y(moves[0][1]));
+    for (let i = 1; i < moves.length; i++) {
+      const m = moves[i];
+      if (m.length === 4) g.quadraticCurveTo(X(m[0]), Y(m[1]), X(m[2]), Y(m[3]));
+      else if (m.length === 6) g.bezierCurveTo(X(m[0]), Y(m[1]), X(m[2]), Y(m[3]), X(m[4]), Y(m[5]));
+      else g.lineTo(X(m[0]), Y(m[1]));
+    }
+  };
+
+  /* ---------- head silhouette ---------- */
+  curve([
+    [470, 84],
+    [590, 60, 690, 74, 738, 124],
+    [744, 142, 748, 160, 752, 176],
+    [766, 200, 792, 268, 804, 302],
+    [808, 314, 796, 320, 784, 320],
+    [774, 324, 770, 330, 770, 336],
+    [786, 344, 800, 352, 802, 362],
+    [804, 370, 792, 372, 786, 372],
+    [798, 380 + drop * 0.5, 800, 390 + drop * 0.8, 792, 400 + drop],
+    [782, 410 + drop, 772, 414 + drop, 768, 424 + drop],
+    [762, 444 + drop * 0.8, 752, 462 + drop * 0.4, 736, 478],
+    [706, 498, 666, 510, 640, 518],
+    [634, 548, 632, 586, 630, 622],
+    [500, 624, 420, 622, 366, 620],
+    [364, 558, 358, 500, 336, 460],
+    [300, 396, 250, 312, 228, 240],
+    [214, 176, 240, 116, 300, 92],
+    [360, 76, 420, 82, 470, 84],
+  ]);
+  g.closePath();
+  const skin = g.createLinearGradient(X(240), Y(100), X(760), Y(520));
+  skin.addColorStop(0, 'rgba(200,148,136,0.24)');
+  skin.addColorStop(0.55, 'rgba(154,108,106,0.15)');
+  skin.addColorStop(1, 'rgba(108,72,80,0.10)');
+  g.fillStyle = skin;
+  g.fill();
+  g.strokeStyle = 'rgba(234,188,174,0.42)';
+  g.lineWidth = 1.6 * sc;
+  g.stroke();
+
+  /* brow, eye, cheek: orientation cues */
+  g.save();
+  g.strokeStyle = 'rgba(236,190,176,0.30)';
+  g.lineWidth = 2.2 * sc;
+  g.lineCap = 'round';
+  g.beginPath();
+  g.moveTo(X(690), Y(236));
+  g.bezierCurveTo(X(722), Y(224), X(752), Y(232), X(766), Y(252));
+  g.stroke();
+  g.beginPath();
+  g.ellipse(X(722), Y(266), 14 * sc, 9 * sc, 0.12, 0, TAU);
+  g.fillStyle = 'rgba(238,206,196,0.42)';
+  g.fill();
+  g.strokeStyle = 'rgba(238,206,196,0.45)';
+  g.lineWidth = 1.2 * sc;
+  g.stroke();
+  g.beginPath();
+  g.arc(X(724), Y(266), 4.6 * sc, 0, TAU);
+  g.fillStyle = 'rgba(28,18,18,0.72)';
+  g.fill();
+  g.restore();
+
+  /* nostril */
+  g.beginPath();
+  g.ellipse(X(788), Y(318), 5 * sc, 3.4 * sc, 0.3, 0, TAU);
+  g.fillStyle = 'rgba(20,10,12,0.6)';
+  g.fill();
+
+  /* jaw contour inside the face */
+  g.beginPath();
+  g.moveTo(X(752), Y(392 + drop * 0.7));
+  g.bezierCurveTo(X(720), Y(430 + drop * 0.5), X(672), Y(458), X(620), Y(478));
+  g.strokeStyle = 'rgba(236,190,176,0.16)';
+  g.lineWidth = 1.3 * sc;
+  g.stroke();
+
+  /* ear */
+  g.save();
+  g.beginPath();
+  g.ellipse(X(352), Y(282), 26 * sc, 40 * sc, -0.12, 0, TAU);
+  g.strokeStyle = 'rgba(228,180,168,0.26)';
+  g.lineWidth = 1.3 * sc;
+  g.stroke();
+  g.beginPath();
+  g.ellipse(X(354), Y(284), 11 * sc, 21 * sc, -0.12, 0, TAU);
+  g.strokeStyle = 'rgba(228,180,168,0.16)';
+  g.lineWidth = 1.1 * sc;
+  g.stroke();
+  g.restore();
+
+  /* ---------- nasal cavity ---------- */
+  g.beginPath();
+  g.moveTo(X(786), Y(322));
+  g.bezierCurveTo(X(766), Y(308), X(736), Y(298), X(700), Y(293));
+  g.bezierCurveTo(X(650), Y(287), X(596), Y(292), X(560), Y(302));
+  g.bezierCurveTo(X(538), Y(308), X(524), Y(320), X(520), Y(334));
+  g.bezierCurveTo(X(518), Y(344), X(528), Y(350), X(546), Y(352));
+  g.bezierCurveTo(X(600), Y(348), X(660), Y(344), X(712), Y(346));
+  g.bezierCurveTo(X(748), Y(348), X(772), Y(352), X(786), Y(356));
+  g.bezierCurveTo(X(792), Y(344), X(794), Y(330), X(786), Y(322));
+  g.closePath();
+  const ng = g.createLinearGradient(X(540), Y(296), X(710), Y(352));
+  ng.addColorStop(0, 'rgba(74,162,192,0.46)');
+  ng.addColorStop(1, 'rgba(40,108,140,0.34)');
+  g.fillStyle = ng;
+  g.fill();
+  g.strokeStyle = 'rgba(146,218,238,0.34)';
+  g.lineWidth = 1.1 * sc;
+  g.stroke();
+
+  /* turbinates */
+  g.save();
+  g.lineCap = 'round';
+  g.strokeStyle = 'rgba(180,230,244,0.22)';
+  g.lineWidth = 2.8 * sc;
+  g.beginPath();
+  g.moveTo(X(574), Y(308));
+  g.bezierCurveTo(X(610), Y(326), X(664), Y(330), X(704), Y(320));
+  g.stroke();
+  g.beginPath();
+  g.moveTo(X(548), Y(324));
+  g.bezierCurveTo(X(580), Y(338), X(626), Y(340), X(660), Y(332));
+  g.stroke();
+  g.restore();
+
+  /* ---------- pharynx ---------- */
+  curve([
+    [532, 330],
+    [560, 340], [572, 360], [574, 390],
+    [574, 424], [568, 452], [554, 470],
+    [536, 478], [516, 466], [510, 436],
+    [504, 400], [508, 360], [516, 340],
+  ]);
+  g.closePath();
+  const phg = g.createLinearGradient(X(516), Y(340), X(572), Y(470));
+  phg.addColorStop(0, 'rgba(42,116,142,0.44)');
+  phg.addColorStop(1, 'rgba(26,86,108,0.40)');
+  g.fillStyle = phg;
+  g.fill();
+  g.strokeStyle = 'rgba(146,218,238,0.26)';
+  g.lineWidth = 1.1 * sc;
+  g.stroke();
+
+  /* ---------- oral cavity ---------- */
+  curve([
+    [800, 372],
+    [760, 358], [706, 350], [654, 347],
+    [606, 346], [570, 350], [548, 358],
+    [536, 370], [530, 388], [532, 408],
+    [536, 432], [548, 452], [566, 464],
+    [606, 472], [656, 466], [704, 450],
+    [744, 428], [770, 404 + drop * 0.5], [786, 386 + drop * 0.8],
+  ]);
+  g.closePath();
+  const og = g.createLinearGradient(X(540), Y(352), X(730), Y(460));
+  og.addColorStop(0, 'rgba(48,128,152,0.48)');
+  og.addColorStop(0.6, 'rgba(30,94,118,0.40)');
+  og.addColorStop(1, 'rgba(22,72,92,0.34)');
+  g.fillStyle = og;
+  g.fill();
+  g.strokeStyle = 'rgba(146,218,238,0.26)';
+  g.lineWidth = 1.1 * sc;
+  g.stroke();
+
+  /* ---------- hard palate, teeth ---------- */
+  g.beginPath();
+  g.moveTo(X(788), Y(366));
+  g.bezierCurveTo(X(734), Y(356), X(660), Y(348), X(588), Y(348));
+  g.lineTo(X(556), Y(350));
+  g.strokeStyle = 'rgba(242,230,210,0.78)';
+  g.lineWidth = 4.2 * sc;
+  g.lineCap = 'round';
+  g.stroke();
+  g.beginPath();
+  g.moveTo(X(788), Y(371));
+  g.bezierCurveTo(X(734), Y(361), X(660), Y(353), X(588), Y(353));
+  g.strokeStyle = 'rgba(126,94,74,0.3)';
+  g.lineWidth = 1 * sc;
+  g.stroke();
+  g.fillStyle = 'rgba(250,246,236,0.85)';
+  for (let i = 0; i < 4; i++) g.fillRect(X(778 - i * 8), Y(364), 5.5 * sc, 7 * sc);
+  for (let i = 0; i < 3; i++) g.fillRect(X(780 - i * 8), Y(384 + drop), 5.5 * sc, 6 * sc);
+
+  /* ---------- soft palate ---------- */
+  const vtipX = st.nasal ? 550 : 516;
+  const vtipY = st.nasal ? 398 : 328;
+  g.beginPath();
+  g.moveTo(X(574), Y(344));
+  g.bezierCurveTo(X(552), Y(346), X(530), Y(vtipY + 8), X(vtipX + 8), Y(vtipY + 2));
+  g.bezierCurveTo(X(vtipX + 1), Y(vtipY + 12), X(vtipX + 4), Y(vtipY + 20), X(vtipX + 16), Y(vtipY + 22));
+  g.bezierCurveTo(X(538), Y(vtipY + 20), X(556), Y(362), X(574), Y(358));
+  g.closePath();
+  const vg = g.createLinearGradient(X(570), Y(346), X(516), Y(390));
+  vg.addColorStop(0, 'rgba(232,164,172,0.92)');
+  vg.addColorStop(1, 'rgba(190,112,128,0.86)');
+  g.fillStyle = vg;
+  g.fill();
+  g.strokeStyle = 'rgba(255,208,216,0.42)';
+  g.lineWidth = 1 * sc;
+  g.stroke();
+  /* uvula */
+  g.beginPath();
+  g.ellipse(X(vtipX + 13), Y(vtipY + 26), 4 * sc, 7 * sc, 0.3, 0, TAU);
+  g.fillStyle = 'rgba(212,134,148,0.9)';
+  g.fill();
+
+  /* ---------- tongue ---------- */
+  const p0 = [560, 458];
+  const p1 = [612, 458 - h * 62 - fr * 6];
+  const p2 = [686, 440 - h * 58 - fr * 24];
+  const p3 = [742, 430 - h * 44 - fr * 30 - jaw * 6];
+  g.beginPath();
+  g.moveTo(X(p0[0]), Y(p0[1]));
+  g.bezierCurveTo(X(p1[0]), Y(p1[1]), X(p2[0]), Y(p2[1]), X(p3[0]), Y(p3[1]));
+  g.quadraticCurveTo(X(754), Y(p3[1] + 14), X(752), Y(452 + drop * 0.15));
+  g.bezierCurveTo(X(716), Y(478), X(660), Y(494), X(614), Y(500));
+  g.quadraticCurveTo(X(584), Y(500), X(560), Y(486));
+  g.closePath();
+  const tg = g.createLinearGradient(X(610), Y(360), X(690), Y(470));
+  tg.addColorStop(0, 'rgba(240,162,160,0.94)');
+  tg.addColorStop(0.5, 'rgba(204,114,128,0.92)');
+  tg.addColorStop(1, 'rgba(146,68,88,0.92)');
+  g.fillStyle = tg;
+  g.fill();
+  g.strokeStyle = 'rgba(255,208,212,0.34)';
+  g.lineWidth = 1.1 * sc;
+  g.stroke();
+  g.beginPath();
+  g.moveTo(X(p0[0] + 10), Y(p0[1] - 1));
+  g.bezierCurveTo(X(p1[0]), Y(p1[1] - 3), X(p2[0]), Y(p2[1] - 3), X(p3[0] - 6), Y(p3[1] - 1));
+  g.strokeStyle = 'rgba(255,228,224,0.4)';
+  g.lineWidth = 1.8 * sc;
+  g.stroke();
+
+  /* ---------- lips ---------- */
+  const lipX = 802 + rd * 8;
+  g.beginPath();
+  g.moveTo(X(770), Y(340));
+  g.bezierCurveTo(X(786), Y(344), X(lipX), Y(350), X(lipX + 1), Y(362));
+  g.bezierCurveTo(X(798), Y(370), X(784), Y(372), X(780), Y(366));
+  g.bezierCurveTo(X(772), Y(358), X(766), Y(350), X(770), Y(340));
+  g.closePath();
+  g.fillStyle = 'rgba(212,126,140,0.95)';
+  g.fill();
+  g.beginPath();
+  g.moveTo(X(778), Y(376 + drop));
+  g.bezierCurveTo(X(792), Y(378 + drop), X(lipX), Y(380 + drop), X(lipX - 3), Y(394 + drop));
+  g.bezierCurveTo(X(788), Y(406 + drop), X(774), Y(402 + drop), X(770), Y(390 + drop));
+  g.bezierCurveTo(X(768), Y(384 + drop), X(772), Y(378 + drop), X(778), Y(376 + drop));
+  g.closePath();
+  g.fillStyle = 'rgba(204,116,132,0.95)';
+  g.fill();
+  g.beginPath();
+  g.ellipse(X(788), Y(372 + drop * 0.5), (3 + rd * 2.5) * sc, (2.5 + drop * 0.42) * sc, 0, 0, TAU);
+  g.fillStyle = 'rgba(12,5,9,0.75)';
+  g.fill();
+
+  /* ---------- larynx, trachea ---------- */
+  g.beginPath();
+  g.moveTo(X(520), Y(432));
+  g.bezierCurveTo(X(514), Y(456), X(518), Y(478), X(528), Y(492));
+  g.lineTo(X(576), Y(492));
+  g.bezierCurveTo(X(588), Y(472), X(586), Y(448), X(574), Y(432));
+  g.closePath();
+  g.fillStyle = 'rgba(54,118,138,0.55)';
+  g.fill();
+  g.strokeStyle = 'rgba(170,228,242,0.4)';
+  g.lineWidth = 1.2 * sc;
+  g.stroke();
+
+  g.beginPath();
+  g.moveTo(X(526), Y(488));
+  g.lineTo(X(530), Y(624));
+  g.lineTo(X(570), Y(624));
+  g.lineTo(X(574), Y(488));
+  g.closePath();
+  g.fillStyle = 'rgba(34,92,112,0.46)';
+  g.fill();
+  g.strokeStyle = 'rgba(154,216,232,0.32)';
+  g.lineWidth = 1.1 * sc;
+  g.stroke();
+  g.strokeStyle = 'rgba(174,228,242,0.24)';
+  g.lineWidth = 2.2 * sc;
+  for (let yy = 508; yy < 618; yy += 18) {
+    g.beginPath();
+    g.moveTo(X(528), Y(yy));
+    g.lineTo(X(572), Y(yy));
+    g.stroke();
+  }
+
+  /* epiglottis */
+  g.beginPath();
+  g.moveTo(X(544), Y(420));
+  g.bezierCurveTo(X(526), Y(432), X(524), Y(446), X(532), Y(458));
+  g.bezierCurveTo(X(538), Y(444), X(548), Y(432), X(556), Y(424));
+  g.closePath();
+  g.fillStyle = 'rgba(222,154,164,0.8)';
+  g.fill();
+
+  /* ---------- vocal folds ---------- */
+  const gl = clamp(st.open == null ? 0.5 : st.open, 0, 1);
+  const fy = 470;
+  const gap = 1.5 + gl * 4.5;
+  g.beginPath();
+  g.moveTo(X(530), Y(fy - 4));
+  g.lineTo(X(544 - gap), Y(fy - 2));
+  g.lineTo(X(544 - gap), Y(fy + 2));
+  g.lineTo(X(530), Y(fy + 4));
+  g.closePath();
+  g.moveTo(X(570), Y(fy - 4));
+  g.lineTo(X(556 + gap), Y(fy - 2));
+  g.lineTo(X(556 + gap), Y(fy + 2));
+  g.lineTo(X(570), Y(fy + 4));
+  g.closePath();
+  g.fillStyle = 'rgba(255,222,232,0.96)';
+  g.fill();
+  if (gl > 0.12) {
+    g.beginPath();
+    g.moveTo(X(550), Y(fy - 3));
+    g.lineTo(X(550), Y(fy + 3));
+    g.strokeStyle = `rgba(120,240,255,${0.32 * gl})`;
+    g.lineWidth = 1.6 * sc;
+    g.stroke();
+  }
+
+  /* ---------- resonance waves ---------- */
+  const t = st.t || 0;
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+  const nW = 8;
+  for (let k = 0; k < nW; k++) {
+    const u = (t * 0.42 + k / nW) % 1;
+    if (u < 0.02) continue;
+    const s = samplePath(AIRWAY_PATH, u * 0.99);
+    const nx = -s.dy, ny = s.dx;
+    const wpx = (5 + 13 * u) * sc;
+    const a = 0.30 * level * Math.sin(Math.PI * Math.min(1, u * 1.05)) * (1 - u * 0.2);
+    g.strokeStyle = `rgba(105,235,220,${Math.max(0, a)})`;
+    g.lineWidth = 1.7 * sc;
+    g.beginPath();
+    g.moveTo(X(s.x) - nx * wpx, Y(s.y) - ny * wpx);
+    g.quadraticCurveTo(X(s.x) + s.dx * 7 * sc, Y(s.y) + s.dy * 7 * sc, X(s.x) + nx * wpx, Y(s.y) + ny * wpx);
+    g.stroke();
+  }
+  if (st.nasal) {
+    for (let k = 0; k < 5; k++) {
+      const u = (t * 0.5 + k / 5) % 1;
+      const s = samplePath(NASAL_PATH, u);
+      const nx = -s.dy, ny = s.dx;
+      const wpx = (4 + 8 * u) * sc;
+      const a = 0.22 * level * (1 - u * 0.4);
+      g.strokeStyle = `rgba(105,235,220,${Math.max(0, a)})`;
+      g.lineWidth = 1.3 * sc;
+      g.beginPath();
+      g.moveTo(X(s.x) - nx * wpx, Y(s.y) - ny * wpx);
+      g.quadraticCurveTo(X(s.x) + s.dx * 5 * sc, Y(s.y) + s.dy * 5 * sc, X(s.x) + nx * wpx, Y(s.y) + ny * wpx);
+      g.stroke();
+    }
+  }
+  g.restore();
+
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+  const glow = g.createRadialGradient(X(548), Y(422), 1, X(548), Y(422), 100 * sc);
+  glow.addColorStop(0, `rgba(96,232,216,${0.15 * level})`);
+  glow.addColorStop(1, 'rgba(96,232,216,0)');
+  g.fillStyle = glow;
+  g.fillRect(X(450), Y(320), 200 * sc, 160 * sc);
+  g.restore();
+
+  /* ---------- labels ---------- */
+  const compact = W < 420;
+  const labels = [
+    { text: '비강', x: 600, y: 282, dx: 640, dy: 330 },
+    { text: '경구개', x: 716, y: 330, dx: 700, dy: 350 },
+    { text: '연구개', x: 430, y: 380, dx: 544, dy: 384 },
+    { text: '혀', x: 688, y: 400, dx: 672, dy: 452 },
+    { text: '인두', x: 438, y: 452, dx: 524, dy: 436 },
+    { text: '성대', x: 630, y: 492, dx: 552, dy: 470 },
+    { text: '기관', x: 632, y: 560, dx: 570, dy: 552 },
+    { text: '입술', x: 852, y: 386, dx: 802, dy: 372 },
+  ];
+  g.save();
+  g.font = `600 ${compact ? 9 : 10.5}px Pretendard, system-ui, sans-serif`;
+  g.textBaseline = 'middle';
+  for (const L of labels) {
+    const ax = X(L.dx), ay = Y(L.dy);
+    const tx = X(L.x), ty = Y(L.y);
+    g.strokeStyle = 'rgba(160,210,225,0.24)';
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(ax, ay);
+    g.lineTo(ax + (tx - ax) * 0.55, ty);
+    g.lineTo(tx + (L.x < L.dx ? 4 : -4), ty);
+    g.stroke();
+    g.beginPath();
+    g.arc(ax, ay, 2.3 * sc + 0.4, 0, TAU);
+    g.fillStyle = 'rgba(188,234,244,0.72)';
+    g.fill();
+    g.fillStyle = 'rgba(182,224,236,0.74)';
+    g.textAlign = L.x < L.dx ? 'right' : 'left';
+    g.fillText(L.text, tx, ty);
+  }
+  g.restore();
+}
+
+/* ============================================================
+   View 3 — timeline (waveform + spectrogram + formant tracks)
+   ============================================================ */
+const CV = {};
+function fitCanvas(cv) {
+  const rect = cv.getBoundingClientRect();
+  const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+  const w = Math.max(1, Math.round(rect.width));
+  const h = Math.max(1, Math.round(rect.height));
+  const pw = Math.max(1, Math.round(w * dpr));
+  const ph = Math.max(1, Math.round(h * dpr));
+  let st = CV[cv.id];
+  const changed = !st || st.w !== w || st.h !== h || cv.width !== pw || cv.height !== ph;
+  if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+  CV[cv.id] = { w, h, dpr };
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { w, h, dpr, changed };
+}
+
+const SPEC_STOPS = [
+  [0.00, [4, 6, 13]],
+  [0.12, [18, 12, 46]],
+  [0.28, [59, 15, 82]],
+  [0.45, [110, 30, 91]],
+  [0.62, [168, 48, 85]],
+  [0.78, [217, 95, 67]],
+  [0.90, [242, 160, 60]],
+  [1.00, [255, 232, 170]],
+];
+const SPEC_LUT = new Uint8ClampedArray(256 * 3);
+for (let i = 0; i < 256; i++) {
+  const v = i / 255;
+  let a = SPEC_STOPS[0], b = SPEC_STOPS[SPEC_STOPS.length - 1];
+  for (let k = 1; k < SPEC_STOPS.length; k++) {
+    if (v <= SPEC_STOPS[k][0]) { a = SPEC_STOPS[k - 1]; b = SPEC_STOPS[k]; break; }
+  }
+  const span = b[0] - a[0] || 1;
+  const t = (v - a[0]) / span;
+  SPEC_LUT[i * 3] = lerp(a[1][0], b[1][0], t);
+  SPEC_LUT[i * 3 + 1] = lerp(a[1][1], b[1][1], t);
+  SPEC_LUT[i * 3 + 2] = lerp(a[1][2], b[1][2], t);
+}
+
+const TL = { cache: null, key: '', hover: null, hideTimer: 0 };
+
+function buildTimelineCache(w, h, dpr) {
+  const an = S.analysis;
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * dpr);
+  c.height = Math.round(h * dpr);
+  const g = c.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const pad = 8;
+  if (!an) {
+    g.fillStyle = 'rgba(6,17,26,0.9)';
+    g.fillRect(0, 0, w, h);
+    return c;
+  }
+  const dur = an.dur;
+  const waveTop = 10, waveH = 50;
+  const specTop = 70, specH = Math.max(60, h - 96);
+  const innerW = w - pad * 2;
+  const xOf = (t) => pad + (t / dur) * innerW;
+
+  /* waveform */
+  g.fillStyle = 'rgba(10,32,44,0.55)';
+  g.fillRect(pad, waveTop, innerW, waveH);
+  const peaks = an.wavePeaks;
+  const nPairs = peaks.length / 2;
+  const pairDur = (an.waveHop) / ANALYSIS_SR;
+  g.beginPath();
+  for (let px = 0; px <= innerW; px++) {
+    const t = ((px) / innerW) * dur;
+    const i0 = Math.floor(t / pairDur), i1 = Math.max(i0 + 1, Math.floor((px + 1) / innerW * dur / pairDur));
+    let mn = 0, mx = 0;
+    for (let i = i0; i < Math.min(nPairs, i1); i++) {
+      const a = peaks[i * 2], b = peaks[i * 2 + 1];
+      if (a < mn) mn = a;
+      if (b > mx) mx = b;
+    }
+    const y0 = waveTop + waveH / 2 - mx * waveH * 0.48;
+    const y1 = waveTop + waveH / 2 - mn * waveH * 0.48;
+    g.moveTo(pad + px + 0.5, y0);
+    g.lineTo(pad + px + 0.5, Math.max(y0 + 0.6, y1));
+  }
+  g.strokeStyle = 'rgba(120,230,214,0.72)';
+  g.lineWidth = 1;
+  g.stroke();
+  g.strokeStyle = 'rgba(120,230,214,0.12)';
+  g.beginPath();
+  g.moveTo(pad, waveTop + waveH / 2);
+  g.lineTo(pad + innerW, waveTop + waveH / 2);
+  g.stroke();
+
+  /* spectrogram */
+  const sc = an.spec;
+  const img = document.createElement('canvas');
+  img.width = sc.cols;
+  img.height = sc.bins;
+  const ig = img.getContext('2d');
+  const idt = ig.createImageData(sc.cols, sc.bins);
+  const data = idt.data;
+  const floor = sc.maxDb - 62;
+  const range = sc.maxDb - floor || 1;
+  for (let x = 0; x < sc.cols; x++) {
+    for (let b = 0; b < sc.bins; b++) {
+      const db = sc.data[x * sc.bins + b];
+      let v = (db - floor) / range;
+      v = v < 0 ? 0 : v > 1 ? 1 : v;
+      v = Math.pow(v, 0.82);
+      const idx = (Math.round(v * 255)) | 0;
+      const o = ((sc.bins - 1 - b) * sc.cols + x) * 4;
+      data[o] = SPEC_LUT[idx * 3];
+      data[o + 1] = SPEC_LUT[idx * 3 + 1];
+      data[o + 2] = SPEC_LUT[idx * 3 + 2];
+      data[o + 3] = 255;
+    }
+  }
+  ig.putImageData(idt, 0, 0);
+  g.save();
+  g.imageSmoothingEnabled = true;
+  g.drawImage(img, pad, specTop, innerW, specH);
+  g.restore();
+
+  /* frequency grid */
+  const fMin = 180, fMax = 5000;
+  const yOf = (f) => specTop + specH - (Math.log(f / fMin) / Math.log(fMax / fMin)) * specH;
+  g.font = '9px "JetBrains Mono", monospace';
+  g.textBaseline = 'middle';
+  for (const f of [250, 500, 1000, 2000, 4000]) {
+    const y = yOf(f);
+    if (y < specTop + 2 || y > specTop + specH - 2) continue;
+    g.strokeStyle = 'rgba(255,255,255,0.08)';
+    g.beginPath(); g.moveTo(pad, y); g.lineTo(pad + innerW, y); g.stroke();
+    if (w > 420) {
+      g.fillStyle = 'rgba(200,225,235,0.35)';
+      g.textAlign = 'left';
+      g.fillText(f >= 1000 ? f / 1000 + 'k' : f, pad + 3, y - 5);
+    }
+  }
+
+  /* formant tracks */
+  const tracks = [
+    { key: 'f1', color: 'rgba(255,209,102,0.92)' },
+    { key: 'f2', color: 'rgba(79,209,197,0.92)' },
+    { key: 'f3', color: 'rgba(183,148,246,0.9)' },
+  ];
+  for (const tr of tracks) {
+    g.beginPath();
+    let pen = false;
+    for (let i = 0; i < an.frames.length; i += 1) {
+      const f = an.frames[i];
+      const fv = f[tr.key];
+      if (!(fv > fMin && fv < fMax)) { pen = false; continue; }
+      const x = xOf(f.t), y = yOf(fv);
+      if (!pen) { g.moveTo(x, y); pen = true; } else g.lineTo(x, y);
+    }
+    g.strokeStyle = tr.color;
+    g.lineWidth = 1.4;
+    g.stroke();
+  }
+
+  /* time axis */
+  const steps = [0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10];
+  let step = 1;
+  for (const s of steps) { step = s; if (dur / s <= 6) break; }
+  g.font = '9px "JetBrains Mono", monospace';
+  g.textAlign = 'center';
+  g.textBaseline = 'alphabetic';
+  for (let t = 0; t <= dur + 1e-6; t += step) {
+    const x = xOf(t);
+    g.strokeStyle = 'rgba(160,210,225,0.10)';
+    g.beginPath(); g.moveTo(x, specTop); g.lineTo(x, specTop + specH); g.stroke();
+    g.fillStyle = 'rgba(190,220,230,0.42)';
+    g.fillText(t.toFixed(step < 1 ? 1 : 0) + 's', clamp(x, pad + 10, pad + innerW - 10), h - 6);
+  }
+  return c;
+}
+
+function drawTimeline() {
+  if (S.mode === 'live') { drawLiveTimeline(); return; }
+  const cv = $('timelineCanvas');
+  const { w, h, dpr, changed } = fitCanvas(cv);
+  const an = S.analysis;
+  const key = an ? an.id + '|' + w + 'x' + h : 'none';
+  if (!TL.cache || TL.key !== key || changed) {
+    TL.cache = buildTimelineCache(w, h, dpr);
+    TL.key = key;
+  }
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  g.drawImage(TL.cache, 0, 0, w, h);
+  if (!an) return;
+  const pad = 8, innerW = w - pad * 2;
+  const xOf = (t) => pad + (t / an.dur) * innerW;
+
+  if (TL.hover != null) {
+    const x = xOf(TL.hover);
+    g.strokeStyle = 'rgba(255,255,255,0.22)';
+    g.lineWidth = 1;
+    g.setLineDash([3, 3]);
+    g.beginPath(); g.moveTo(x, 10); g.lineTo(x, h - 24); g.stroke();
+    g.setLineDash([]);
+  }
+
+  const x = xOf(S.playhead);
+  g.save();
+  g.strokeStyle = 'rgba(255,255,255,0.92)';
+  g.lineWidth = 1.6;
+  g.shadowColor = 'rgba(160,240,255,0.9)';
+  g.shadowBlur = 8;
+  g.beginPath();
+  g.moveTo(x, 8);
+  g.lineTo(x, h - 22);
+  g.stroke();
+  g.restore();
+  g.beginPath();
+  g.moveTo(x - 5, 2);
+  g.lineTo(x + 5, 2);
+  g.lineTo(x, 9);
+  g.closePath();
+  g.fillStyle = 'rgba(255,255,255,0.95)';
+  g.fill();
+}
+
+/* ============================================================
+   View 4 — vowel space (F1 × F2) and range map
+   ============================================================ */
+function themeInk() {
+  const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  return dark
+    ? { grid: 'rgba(255,255,255,0.07)', axis: 'rgba(255,255,255,0.42)', text: 'rgba(210,235,245,0.62)', bg: 'rgba(4,14,20,0.0)' }
+    : { grid: 'rgba(12,26,36,0.07)', axis: 'rgba(12,26,36,0.38)', text: 'rgba(40,70,86,0.62)', bg: 'rgba(0,0,0,0)' };
+}
+
+function drawVowelChart() {
+  const cv = $('vowelCanvas');
+  const { w, h } = fitCanvas(cv);
+  const g = cv.getContext('2d');
+  const ink = themeInk();
+  g.clearRect(0, 0, w, h);
+  const L = 30, R = 10, T = 8, B = 20;
+  const plotW = w - L - R, plotH = h - T - B;
+  const f2max = 2600, f2min = 600, f1min = 200, f1max = 1050;
+  const X = (f2) => L + ((f2max - clamp(f2, f2min, f2max)) / (f2max - f2min)) * plotW;
+  const Y = (f1) => T + ((clamp(f1, f1min, f1max) - f1min) / (f1max - f1min)) * plotH;
+
+  /* grid */
+  g.strokeStyle = ink.grid;
+  g.lineWidth = 1;
+  for (const f1 of [300, 500, 700, 900]) {
+    g.beginPath(); g.moveTo(L, Y(f1)); g.lineTo(L + plotW, Y(f1)); g.stroke();
+  }
+  for (const f2 of [2400, 2000, 1600, 1200, 800]) {
+    g.beginPath(); g.moveTo(X(f2), T); g.lineTo(X(f2), T + plotH); g.stroke();
+  }
+  g.strokeStyle = ink.axis;
+  g.strokeRect(L + 0.5, T + 0.5, plotW - 1, plotH - 1);
+
+  /* axis labels */
+  g.fillStyle = ink.text;
+  g.font = '9px "JetBrains Mono", monospace';
+  g.textAlign = 'right';
+  g.fillText('F1', L - 6, T + 8);
+  g.textAlign = 'center';
+  g.fillText('F2 →', L + plotW / 2, h - 5);
+  g.textAlign = 'left';
+  g.fillText('높은 혀', L + 4, T + 12);
+  g.textAlign = 'right';
+  g.fillText('낮은 혀', L + plotW - 4, T + plotH - 4);
+  g.textAlign = 'left';
+  g.fillText('앞', L + plotW - 30, h - 5);
+  g.textAlign = 'right';
+  g.fillText('뒤', L + 20, h - 5);
+
+  /* reference vowels */
+  g.font = '10px Pretendard, system-ui, sans-serif';
+  for (const key of ['i', 'e', 'a', 'o', 'u']) {
+    const v = VOWELS[key];
+    const x = X(v.f[1]), y = Y(v.f[0]);
+    g.beginPath();
+    g.arc(x, y, 2.6, 0, TAU);
+    g.fillStyle = 'rgba(130,160,180,0.55)';
+    g.fill();
+    g.fillStyle = ink.text;
+    g.textAlign = 'left';
+    g.fillText('[' + v.sym + ']', x + 5, y + 3);
+  }
+
+  /* trajectory */
+  const an = S.analysis;
+  if (!an) return;
+  g.lineWidth = 1.6;
+  let prev = null;
+  for (let i = 0; i < an.frames.length; i += 2) {
+    const f = an.frames[i];
+    if (!(f.f1 > 150 && f.f2 > 150)) { prev = null; continue; }
+    const x = X(f.f2), y = Y(f.f1);
+    if (prev) {
+      const a = 0.06 + 0.34 * (i / an.frames.length);
+      g.strokeStyle = `rgba(45,212,191,${a})`;
+      g.beginPath(); g.moveTo(prev.x, prev.y); g.lineTo(x, y); g.stroke();
+    }
+    prev = { x, y };
+  }
+
+  const cur = frameAt(S.playhead);
+  if (cur && cur.f1 > 150 && cur.f2 > 150) {
+    const x = X(cur.f2), y = Y(cur.f1);
+    g.beginPath();
+    g.arc(x, y, 9, 0, TAU);
+    g.fillStyle = 'rgba(45,212,191,0.16)';
+    g.fill();
+    g.beginPath();
+    g.arc(x, y, 4.2, 0, TAU);
+    g.fillStyle = '#2dd4bf';
+    g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.9)';
+    g.lineWidth = 1.2;
+    g.stroke();
+  }
+}
+
+function drawRange() {
+  const cv = $('rangeCanvas');
+  const { w, h } = fitCanvas(cv);
+  const g = cv.getContext('2d');
+  const ink = themeInk();
+  g.clearRect(0, 0, w, h);
+  const L = 12, R = 12;
+  const m0 = 36, m1 = 86; // C2 .. D6
+  const span = m1 - m0;
+  const X = (midi) => L + ((midi - m0) / span) * (w - L - R);
+  const y = Math.round(h * 0.52);
+
+  g.strokeStyle = ink.grid;
+  g.lineWidth = 8;
+  g.lineCap = 'round';
+  g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke();
+
+  const marks = [];
+  for (let m = 36; m <= 86; m++) if (m % 12 === 0) marks.push(m);
+  g.font = '8px "JetBrains Mono", monospace';
+  g.textAlign = 'center';
+  for (const m of marks) {
+    const x = X(m);
+    g.strokeStyle = ink.axis;
+    g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x, y - 8); g.lineTo(x, y + 8); g.stroke();
+    g.fillStyle = ink.text;
+    g.fillText('C' + (m / 12 - 1), x, h - 4);
+  }
+
+  const an = S.analysis;
+  if (!an) return;
+  const su = an.summary;
+  if (su.f0min > 0 && su.f0max > 0) {
+    const a = freqToMidi(su.f0min), b = freqToMidi(su.f0max);
+    const x0 = X(clamp(a, m0, m1)), x1 = X(clamp(b, m0, m1));
+    const grad = g.createLinearGradient(x0, 0, x1, 0);
+    grad.addColorStop(0, 'rgba(45,212,191,0.55)');
+    grad.addColorStop(1, 'rgba(251,113,133,0.75)');
+    g.strokeStyle = grad;
+    g.lineWidth = 8;
+    g.beginPath(); g.moveTo(x0, y); g.lineTo(Math.max(x0 + 2, x1), y); g.stroke();
+    g.fillStyle = '#2dd4bf';
+    g.beginPath(); g.arc(x0, y, 4, 0, TAU); g.fill();
+    g.fillStyle = '#fb7185';
+    g.beginPath(); g.arc(x1, y, 4, 0, TAU); g.fill();
+    g.font = '600 9px Pretendard, system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.fillStyle = ink.text;
+    if (Math.abs(x1 - x0) < 18) {
+      g.fillText(noteLabel(su.f0min) === noteLabel(su.f0max) ? noteLabel(su.f0min) : noteLabel(su.f0min) + '–' + noteLabel(su.f0max), (x0 + x1) / 2, y - 13);
+    } else {
+      g.fillText(noteLabel(su.f0min), clamp(x0, 18, w - 18), y - 13);
+      g.fillText(noteLabel(su.f0max), clamp(x1, 18, w - 18), y - 13);
+    }
+  }
+  const cur = frameAt(S.playhead);
+  if (cur && cur.f0 > 0) {
+    const x = X(clamp(freqToMidi(cur.f0), m0, m1));
+    g.fillStyle = '#fff';
+    g.beginPath(); g.arc(x, y, 2.4, 0, TAU); g.fill();
+  }
+}
+
+/* ============================================================
+   App state, audio playback, UI
+   ============================================================ */
+const S = {
+  mode: 'sim',
+  sim: { vowel: 'a', midi: 57, register: 'M1', vib: true, vibRate: 5.5, vibDepth: 60, nasal: false, dur: 2.8 },
+  samples: null,
+  sr: 44100,
+  duration: 0,
+  analysis: null,
+  playhead: 0,
+  rate: 1,
+  playing: false,
+  sourceName: '내장 데모',
+  animT: 0,
+  lastF0: 440,
+  shape: { height: 0.10, front: 0.05, round: 0, jaw: 1 },
+  genToken: 0,
+  busy: false,
+  live: {
+    active: false,
+    status: 'idle',
+    stream: null,
+    src: null,
+    sink: null,
+    analyser: null,
+    buf: null,
+    frames: [],
+    hist: [],
+    f0Hist: [],
+    spec: null,
+    specT: null,
+    specHead: 0,
+    specCount: 0,
+    specMax: -90,
+    img: null,
+    imgDirty: true,
+    prevF: null,
+    t0: 0,
+    now: 0,
+    lastPump: 0,
+    lastPumpAt: 0,
+    lastSummary: 0,
+    lastReport: 0,
+    tick: 0,
+    minF0: 0,
+    maxF0: 0,
+    reg: 'M2',
+    regHold: 0,
+    summary: null,
+  },
+};
+
+let analysisId = 0;
+const AudioCtxCtor = window.AudioContext || window.webkitAudioContext;
+let actx = null, anode = null, abuf = null, abufSrc = null;
+let scrubbing = false;
+
+function frameAt(t) {
+  const a = S.analysis;
+  if (!a || !a.frames.length) return null;
+  if (a.live) {
+    const fr = a.frames;
+    let lo = 0, hi = fr.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (fr[mid].t < t) lo = mid + 1; else hi = mid;
+    }
+    if (lo > 0 && Math.abs(fr[lo - 1].t - t) < Math.abs(fr[lo].t - t)) lo -= 1;
+    return fr[lo];
+  }
+  const i = clamp(Math.round(t * a.fps), 0, a.frames.length - 1);
+  return a.frames[i];
+}
+
+/* ---------------- audio ---------------- */
+function ensureCtx() {
+  if (!AudioCtxCtor) return null;
+  if (!actx) {
+    try { actx = new AudioCtxCtor(); } catch (e) { return null; }
+  }
+  if (actx.state === 'suspended') actx.resume().catch(() => {});
+  return actx;
+}
+function stopNode() {
+  if (anode) {
+    try { anode.onended = null; anode.stop(); } catch (e) { /* already stopped */ }
+    try { anode.disconnect(); } catch (e) { /* ignore */ }
+    anode = null;
+  }
+}
+function startAudio() {
+  const ctx = ensureCtx();
+  if (!ctx || !S.samples) return;
+  let b = abuf;
+  if (!b || abufSrc !== S.samples || Math.abs(b.sampleRate - S.sr) > 1) {
+    try {
+      b = ctx.createBuffer(1, S.samples.length, Math.round(S.sr));
+      b.copyToChannel(S.samples, 0);
+      abufSrc = S.samples;
+      abuf = b;
+    } catch (e) { return; }
+  }
+  stopNode();
+  try {
+    const node = ctx.createBufferSource();
+    node.buffer = b;
+    node.playbackRate.value = S.rate;
+    node.connect(ctx.destination);
+    node.start(0, Math.min(Math.max(0, S.playhead), Math.max(0, b.duration - 0.002)));
+    anode = node;
+  } catch (e) { /* playback unsupported */ }
+}
+function restartAudio() { if (S.playing) startAudio(); }
+
+function play() {
+  if (!S.analysis || S.mode === 'live') return;
+  if (S.playhead >= S.duration - 0.01) S.playhead = 0;
+  S.playing = true;
+  startAudio();
+  syncTransport();
+}
+function pause() {
+  S.playing = false;
+  stopNode();
+  syncTransport();
+}
+function togglePlay() { S.playing ? pause() : play(); }
+function seek(t) {
+  S.playhead = clamp(t, 0, S.duration);
+  if (S.playing) startAudio();
+}
+
+/* ---------------- UI helpers ---------------- */
+function showLoading(text) {
+  const el = $('tlLoading');
+  $('tlLoadingText').textContent = text || '분석 중…';
+  el.hidden = false;
+}
+function hideLoading() { $('tlLoading').hidden = true; }
+
+function syncTransport() {
+  const btn = $('btnPlay');
+  btn.textContent = S.playing ? '❚❚' : '▶';
+  btn.classList.toggle('is-playing', S.playing);
+  btn.setAttribute('aria-label', S.playing ? '정지' : '재생');
+  for (const b of document.querySelectorAll('.speed')) {
+    b.classList.toggle('is-on', Math.abs(parseFloat(b.dataset.rate) - S.rate) < 1e-6);
+  }
+}
+
+function setSourceChip(name) {
+  S.sourceName = name;
+  $('sourceLabel').textContent = name;
+}
+
+function updateSimControls() {
+  for (const b of document.querySelectorAll('#vowelChips .chip')) {
+    b.classList.toggle('is-on', b.dataset.vowel === S.sim.vowel);
+    b.setAttribute('aria-pressed', b.dataset.vowel === S.sim.vowel ? 'true' : 'false');
+  }
+  for (const b of document.querySelectorAll('#regChips .chip')) {
+    b.classList.toggle('is-on', b.dataset.reg === S.sim.register);
+    b.setAttribute('aria-pressed', b.dataset.reg === S.sim.register ? 'true' : 'false');
+  }
+  for (const b of document.querySelectorAll('#nasalChips .chip')) {
+    const on = (b.dataset.nasal === '1') === !!S.sim.nasal;
+    b.classList.toggle('is-on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  const f0 = midiToFreq(S.sim.midi);
+  const ni = noteInfo(f0);
+  $('pitchRead').textContent = ni.label + ' · ' + f0.toFixed(1) + ' Hz';
+  $('pitchSlider').value = String(S.sim.midi);
+  $('vibToggle').checked = !!S.sim.vib;
+  $('vibDepth').value = String(S.sim.vibDepth);
+  $('vibRead').textContent = S.sim.vibRate.toFixed(1) + ' Hz · ' + S.sim.vibDepth + '¢';
+  $('regHint').textContent = {
+    M1: '흉성은 성대 접촉면이 두껍고 성문이 짧게 열립니다. 단단하고 배음이 풍부한 소리.',
+    M2: '두성은 접촉면이 얇아지고 성문이 더 오래 열립니다. 고음역을 부드럽게 잇는 소리.',
+    F: '가성은 성대가 얇게 진동하고 성문이 거의 닫히지 않습니다. 숨결이 섞인 가벼운 소리.',
+  }[S.sim.register];
+}
+
+function updateBadges() {
+  const an = S.analysis;
+  const fr = frameAt(S.playhead);
+  const regKey = frameRegister(fr, S.mode, S.sim);
+  const vowelObj = S.mode === 'sim' ? VOWELS[S.sim.vowel] : (an && an.summary.vowel ? an.summary.vowel : VOWELS.a);
+  $('glBadgeReg').textContent = (S.mode === 'sim' ? '' : '추정 ') + REG_KR[regKey];
+  $('sgBadgeVowel').textContent = (S.mode === 'sim' ? '' : '추정 ') + '[' + vowelObj.sym + '] ' + vowelObj.kr;
+  $('sgBadgeNasal').textContent = S.mode === 'sim' ? (S.sim.nasal ? '비강 열림' : '비강 닫힘') : '비강 닫힘';
+  $('vowelBadge').textContent = S.mode === 'sim' ? '설정 [' + VOWELS[S.sim.vowel].sym + '] · 측정 F1·F2' : (an && an.summary.vowel ? '[' + an.summary.vowel.sym + ']에 가까움' : '—');
+  $('sourceLabel').textContent = S.sourceName;
+}
+
+function updateReport(an) {
+  const su = an.summary;
+  const hEl = $('rpH1H2');
+  if (hEl) hEl.textContent = su.h1h2 != null ? (su.h1h2 >= 0 ? '+' : '') + su.h1h2.toFixed(1) + ' dB' : '—';
+  $('rpRange').textContent = su.f0min > 0
+    ? (noteLabel(su.f0min) === noteLabel(su.f0max) ? noteLabel(su.f0min) : noteLabel(su.f0min) + ' – ' + noteLabel(su.f0max))
+    : '—';
+  $('rpAvg').textContent = su.f0avg > 0 ? noteLabel(su.f0avg) + ' · ' + su.f0avg.toFixed(1) + ' Hz' : '—';
+  $('rpVib').textContent = su.vib && su.vib.depth >= 8
+    ? su.vib.rate.toFixed(1) + ' Hz · ±' + su.vib.depth.toFixed(0) + '¢'
+    : '거의 없음';
+  $('rpForm').textContent = su.f1 > 0
+    ? Math.round(su.f1) + ' · ' + Math.round(su.f2) + ' · ' + Math.round(su.f3) + ' Hz'
+    : '—';
+  $('rpVowel').textContent = su.vowel ? '[' + su.vowel.sym + '] ' + su.vowel.kr + ' (' + Math.round(su.f1) + '/' + Math.round(su.f2) + ')' : '—';
+  $('rpVtl').textContent = su.vtl > 0 ? su.vtl.toFixed(1) + ' cm' : '—';
+  $('rpJitter').textContent = su.vib ? '±' + Math.max(1, su.vib.rough).toFixed(0) + '¢' : '—';
+  $('rpDur').textContent = fmtTime(an.dur) + (su.voicedDur ? ' · 발성 ' + su.voicedDur.toFixed(1) + '초' : '');
+  if (an.live) {
+    const tag = S.live.active ? ' · LIVE' : ' · 정지';
+    $('hudDur').textContent = tag;
+    $('tlDur').textContent = tag;
+  } else {
+    $('hudDur').textContent = '/ ' + fmtTime(an.dur);
+    $('tlDur').textContent = '/ ' + fmtTime(an.dur);
+  }
+  const note = $('reportNote');
+  if (an.live) note.textContent = '실시간 마이크로 들은 최근 구간의 추정치입니다. 마이크를 끈 뒤에도 마지막 값이 남습니다.';
+  else if (su.f0avg > 520) note.textContent = '높은 음역이라 포먼트 추정치는 참고용입니다. 값은 합성·분석 결과의 추정치입니다.';
+  else if (an.trimmed) note.textContent = '앞 30초만 분석했습니다. 값은 합성·분석 결과의 추정치입니다.';
+  else note.textContent = '값은 합성·분석 결과의 추정치입니다.';
+}
+
+/* ---------------- analysis pipeline entry ---------------- */
+function setAnalysis(res, opts) {
+  const o = opts || {};
+  res.id = ++analysisId;
+  S.analysis = res;
+  S.duration = res.dur;
+  abuf = null;
+  abufSrc = null;
+  S.playhead = o.start != null ? clamp(o.start, 0, res.dur) : 0;
+  S.lastF0 = res.summary.f0avg || 440;
+  TL.cache = null;
+  updateReport(res);
+  updateBadges();
+  drawTimeline();
+  drawRange();
+  if (o.play) play(); else { S.playing = false; stopNode(); syncTransport(); }
+}
+
+async function regenerate(opts) {
+  const o = opts || {};
+  if (S.live.active) stopMic({ silent: true });
+  const my = ++S.genToken;
+  S.busy = true;
+  const btnLabel = $('btnSingLabel');
+  const oldLabel = btnLabel.textContent;
+  btnLabel.textContent = '분석 중…';
+  showLoading('발성 합성 중');
+  await tick();
+  try {
+    const samples = synthesize(S.sim);
+    if (my !== S.genToken) return;
+    showLoading('음높이·포먼트 분석 중');
+    await tick();
+    const res = await analyzeBuffer(samples, 44100, (p, label) => {
+      if (my !== S.genToken) return;
+      showLoading(label + ' ' + Math.round(p * 100) + '%');
+    });
+    if (my !== S.genToken) return;
+    S.mode = 'sim';
+    S.samples = samples;
+    S.sr = 44100;
+    const f0 = midiToFreq(S.sim.midi);
+    setSourceChip('내장 데모 · ' + noteLabel(f0));
+    setAnalysis(res, { play: !!o.play, start: o.start != null ? o.start : Math.min(0.9, res.dur * 0.45) });
+    $('fileRow').hidden = true;
+  } catch (err) {
+    console.error(err);
+  } finally {
+    if (my === S.genToken) {
+      S.busy = false;
+      hideLoading();
+      btnLabel.textContent = oldLabel;
+    }
+  }
+}
+
+let regenTimer = 0;
+function scheduleRegen(play) {
+  clearTimeout(regenTimer);
+  regenTimer = setTimeout(() => {
+    if (S.mode !== 'sim') { S.mode = 'sim'; }
+    regenerate({ play });
+  }, 120);
+}
+
+/* ---------------- file loading ---------------- */
+function showFileMsg(text) {
+  const el = $('fileName');
+  el.textContent = text;
+  $('fileRow').hidden = false;
+}
+
+async function loadFile(file) {
+  if (!file) return;
+  if (S.live.active) stopMic({ silent: true });
+  const ctx = ensureCtx();
+  if (!ctx) { showFileMsg('이 화면에서는 오디오 파일을 읽을 수 없습니다'); return; }
+  const my = ++S.genToken;
+  S.busy = true;
+  showLoading('파일 읽는 중');
+  $('fileName').textContent = file.name;
+  $('fileRow').hidden = false;
+  try {
+    const buf = await file.arrayBuffer();
+    const decoded = await new Promise((res, rej) => {
+      ctx.decodeAudioData(buf.slice(0), res, rej);
+    });
+    if (my !== S.genToken) return;
+    const ch = decoded.numberOfChannels;
+    const n = decoded.length;
+    const out = new Float32Array(n);
+    for (let c = 0; c < ch; c++) {
+      const d = decoded.getChannelData(c);
+      for (let i = 0; i < n; i++) out[i] += d[i] / ch;
+    }
+    showLoading('음높이·포먼트 분석 중');
+    const res = await analyzeBuffer(out, decoded.sampleRate, (p, label) => {
+      if (my !== S.genToken) return;
+      showLoading(label + ' ' + Math.round(p * 100) + '%');
+    });
+    if (my !== S.genToken) return;
+    S.mode = 'file';
+    S.samples = out;
+    S.sr = decoded.sampleRate;
+    setSourceChip('업로드 · ' + file.name.replace(/\.[^.]+$/, '').slice(0, 14));
+    setAnalysis(res, { start: 0, play: false });
+    showFileMsg(file.name);
+    if (decoded.duration > MAX_DUR) {
+      $('reportNote').textContent = '파일이 30초보다 길어 앞 30초만 분석했습니다.';
+    }
+  } catch (err) {
+    console.error(err);
+    showFileMsg('이 파일은 열 수 없습니다 · 다른 형식을 시도해 주세요');
+  } finally {
+    if (my === S.genToken) { S.busy = false; hideLoading(); }
+  }
+}
+
+function saveWav() {
+  if (!S.samples || S.mode === 'live') return;
+  try {
+    const blob = encodeWav(S.samples, S.sr, 'vocal');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const f0 = S.mode === 'sim' ? midiToFreq(S.sim.midi) : (S.analysis && S.analysis.summary.f0avg) || 440;
+    a.href = url;
+    a.download = '성대발성랩_' + (S.mode === 'sim' ? VOWELS[S.sim.vowel].kr : '분석') + '_' + noteLabel(f0) + '.wav';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (e) { console.error(e); }
+}
+
+/* ============================================================
+   Live microphone — asked only on tap, silent fallback
+   ============================================================ */
+const LIVE_SPAN = 10;
+const LIVE_COLS = 320;
+const LIVE_BINS = 129;
+const LIVE_FMIN = 100;
+const LIVE_FMAX = 4000;
+const LIVE_SPEC_HZ = 16000 / 512;
+const LIVE_ROWS = 180;
+const MIC_HINT = '탭하면 마이크를 켭니다';
+const MIC_BLOCKED = '미니앱 보안상 실시간 마이크는 차단되어 녹음 파일 업로드·시뮬레이터로 동작합니다. 실시간 마이크는 웹 링크에서 이용할 수 있습니다.';
+const MIC_DENIED = '마이크 권한이 허용되지 않았습니다. 주소창의 마이크 권한을 허용으로 바꾼 뒤 다시 눌러 주세요.';
+const MIC_FAIL = '마이크를 열 수 없습니다. 다른 앱이 마이크를 쓰고 있는지 확인해 주세요.';
+const LIVE_W8 = hamming(320);
+const LIVE_W16 = hamming(512);
+
+function inEmbeddedFrame() {
+  try { return window.self !== window.top; } catch (e) { return true; }
+}
+
+function micStatus(kind) {
+  const el = $('micStatus');
+  if (!el) return;
+  const warn = kind === 'blocked' || kind === 'denied' || kind === 'fail';
+  el.classList.toggle('show', warn);
+  el.textContent = kind === 'blocked' ? MIC_BLOCKED
+    : kind === 'denied' ? MIC_DENIED
+      : kind === 'fail' ? MIC_FAIL
+        : kind === 'opening' ? '마이크 권한을 확인하는 중…'
+          : kind === 'listening' ? '듣는 중 · 소리를 내면 바로 분석됩니다'
+            : kind === 'paused' ? '마이크를 껐습니다 · 마지막 구간 값은 그대로 남습니다'
+              : MIC_HINT;
+}
+
+function micButton(on) {
+  const btn = $('btnMic');
+  if (btn) btn.classList.toggle('is-live', !!on);
+  const lab = $('btnMicLabel');
+  if (lab) lab.textContent = on ? '마이크 끄기' : '실시간 마이크';
+  const pb = $('btnPlay');
+  if (pb) pb.disabled = false;
+}
+
+function emptyLive() {
+  return {
+    live: true, frames: [], fps: 20, nFrames: 0, dur: 0.1, durFull: 0.1, trimmed: false,
+    wavePeaks: new Float32Array(0), waveHop: 640, spec: null,
+    summary: { f0min: 0, f0max: 0, f0avg: 0, vib: null, f1: 0, f2: 0, f3: 0, vtl: 0, vowel: null, db: -60, voicedDur: 0, nVoiced: 0, h1h2: null },
+  };
+}
+
+function liveReset() {
+  const L = S.live;
+  L.frames = [];
+  L.hist = [];
+  L.f0Hist = [];
+  L.spec = new Float32Array(LIVE_COLS * LIVE_BINS);
+  L.specT = new Float64Array(LIVE_COLS);
+  L.specHead = 0;
+  L.specCount = 0;
+  L.specMax = -90;
+  L.img = null;
+  L.imgDirty = true;
+  L.prevF = null;
+  L.t0 = 0;
+  L.now = 0;
+  L.lastPumpAt = 0;
+  L.tick = 0;
+  L.minF0 = 0;
+  L.maxF0 = 0;
+  L.reg = 'M2';
+  L.regHold = 0;
+  L.summary = null;
+  L.lastSummary = 0;
+  L.lastReport = 0;
+}
+
+function stopMic(opts) {
+  const o = opts || {};
+  const L = S.live;
+  micToken++;
+  if (L.src) { try { L.src.disconnect(); } catch (e) { /* ignore */ } L.src = null; }
+  if (L.analyser) { try { L.analyser.disconnect(); } catch (e) { /* ignore */ } L.analyser = null; }
+  if (L.sink) { try { L.sink.disconnect(); } catch (e) { /* ignore */ } L.sink = null; }
+  if (L.stream) {
+    try { L.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); } catch (e) { /* ignore */ }
+    L.stream = null;
+  }
+  const was = L.active;
+  L.active = false;
+  if (L.status === 'live') L.status = 'idle';
+  micButton(false);
+  if (!was) return;
+  if (o.silent) return;
+  if (L.frames.length) {
+    micStatus('paused');
+    setSourceChip('마이크 정지 · ' + fmtTime(L.now));
+    refreshLiveAnalysis(true);
+  } else {
+    micStatus(MIC_HINT);
+    setSourceChip(S.mode === 'sim' ? '내장 데모' : S.sourceName);
+  }
+}
+
+let micToken = 0;
+
+async function startMic() {
+  const L = S.live;
+  if (L.active) { stopMic(); return; }
+  const md = navigator.mediaDevices;
+  if (!md || typeof md.getUserMedia !== 'function') {
+    L.status = 'failed';
+    micStatus(inEmbeddedFrame() ? 'blocked' : 'fail');
+    return;
+  }
+  const my = ++micToken;
+  micStatus('opening');
+  micButton(true);
+  let stream = null;
+  try {
+    stream = await Promise.race([
+      md.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
+      }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('__timeout')), 9000)),
+    ]);
+  } catch (err) {
+    if (my !== micToken) return;
+    micButton(false);
+    L.status = 'failed';
+    const name = err && err.name ? err.name : '';
+    const timeout = err && err.message === '__timeout';
+    if (name === 'NotFoundError' || name === 'NotReadableError' || name === 'NotSupportedError' || timeout) {
+      micStatus(inEmbeddedFrame() ? 'blocked' : 'fail');
+    } else if (name === 'NotAllowedError' || name === 'SecurityError') {
+      micStatus(inEmbeddedFrame() ? 'blocked' : 'denied');
+    } else {
+      micStatus(inEmbeddedFrame() ? 'blocked' : 'fail');
+    }
+    return;
+  }
+  if (my !== micToken) {
+    try { stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ }
+    return;
+  }
+  const ctx = ensureCtx();
+  if (!ctx) {
+    try { stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ }
+    L.status = 'failed';
+    micButton(false);
+    micStatus('fail');
+    return;
+  }
+  let src = null, analyser = null, sink = null;
+  try {
+    src = ctx.createMediaStreamSource(stream);
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 4096;
+    analyser.smoothingTimeConstant = 0;
+    src.connect(analyser);
+    sink = ctx.createGain();
+    sink.gain.value = 0.0001;
+    analyser.connect(sink);
+    sink.connect(ctx.destination);
+  } catch (e) {
+    try { stream.getTracks().forEach((t) => t.stop()); } catch (err) { /* ignore */ }
+    L.status = 'failed';
+    micButton(false);
+    micStatus('fail');
+    return;
+  }
+  pause();
+  liveReset();
+  L.stream = stream;
+  L.src = src;
+  L.analyser = analyser;
+  L.sink = sink;
+  L.buf = new Float32Array(analyser.fftSize);
+  L.active = true;
+  L.status = 'live';
+  L.t0 = performance.now();
+  L.now = 0;
+  L.lastPumpAt = L.t0;
+  L.lastPump = 0;
+  S.mode = 'live';
+  S.analysis = emptyLive();
+  S.playhead = 0;
+  S.duration = 0.1;
+  S.dispF0 = 0;
+  TL.cache = null;
+  TL.hover = null;
+  updateReport(S.analysis);
+  updateBadges();
+  drawTimeline();
+  drawRange();
+  syncTransport();
+  micStatus('listening');
+  micButton(true);
+  const pb = $('btnPlay');
+  if (pb) pb.disabled = true;
+  setSourceChip('실시간 마이크');
+  const row = $('fileRow');
+  if (row) row.hidden = true;
+  try {
+    stream.getAudioTracks().forEach((t) => { t.onended = () => stopMic(); });
+  } catch (e) { /* ignore */ }
+}
+
+/* least-squares-free single frame: pitch → count render table */
+function tickLive(nowMs) {
+  const L = S.live;
+  if (!L.active || !L.analyser) return;
+  if (nowMs - L.lastPump < 45) return;
+  L.lastPump = nowMs;
+  L.tick++;
+  L.now += L.t0 ? Math.min(0.25, (nowMs - L.lastPumpAt) / 1000) : 0;
+  L.lastPumpAt = nowMs;
+  const sr = actx ? actx.sampleRate : 48000;
+  L.analyser.getFloatTimeDomainData(L.buf);
+  let sum = 0;
+  for (let i = 0; i < L.buf.length; i++) sum += L.buf[i] * L.buf[i];
+  const rms = Math.sqrt(sum / L.buf.length);
+  const ds = resample(L.buf, sr, 16000);
+  const W = 512;
+  const off = Math.max(0, ds.length - W);
+  let f0 = 0, conf = 0;
+  if (rms > 0.0035) {
+    const y = trackPitch(ds, off, W, 16000, 60, 1250);
+    if (y.clarity > 0.4) { f0 = y.f0; conf = y.clarity; }
+  }
+  if (f0 > 0) {
+    L.f0Hist.push(f0);
+    if (L.f0Hist.length > 3) L.f0Hist.shift();
+    const m = median(L.f0Hist);
+    if (Math.abs(1200 * Math.log2(m / f0)) > 60) { f0 = m; conf *= 0.9; }
+  } else {
+    L.f0Hist = [];
+  }
+
+  let f1 = 0, f2 = 0, f3 = 0;
+  if (f0 > 0 && (L.tick % 2 === 0 || !L.prevF)) {
+    const pf = liveFormants(ds, f0);
+    if (pf) { f1 = pf[0]; f2 = pf[1]; f3 = pf[2]; L.prevF = { f1, f2, f3 }; }
+  }
+  if (!f1 && L.prevF) { f1 = L.prevF.f1; f2 = L.prevF.f2; f3 = L.prevF.f3; }
+
+  const tilt = f0 > 0 ? harmonicTilt(ds, 16000, f0) : { bright: -32, h1h2: null };
+  const frame = {
+    t: L.now, f0, conf, level: rms,
+    f1, f2, f3,
+    bright: tilt.bright, h1h2: tilt.h1h2,
+  };
+  frame.reg = stableRegister(frame);
+  L.frames.push(frame);
+  if (L.frames.length > 900) L.frames.shift();
+  if (f0 > 0) {
+    if (!L.minF0 || f0 < L.minF0) L.minF0 = f0;
+    if (f0 > L.maxF0) L.maxF0 = f0;
+  }
+  liveColumn(ds);
+  refreshLiveAnalysis(false);
+  if (nowMs - L.lastReport > 240) {
+    L.lastReport = nowMs;
+    if (S.analysis && S.analysis.live) updateReport(S.analysis);
+  }
+}
+
+function stableRegister(frame) {
+  const L = S.live;
+  const g = registerGuess(frame.f0, frame.bright, frame.h1h2);
+  if (g === L.reg) { L.regHold = 0; return g; }
+  L.regHold++;
+  if (L.regHold >= 4) { L.reg = g; L.regHold = 0; }
+  return L.reg;
+}
+
+function liveFormants(ds16, f0) {
+  const L = S.live;
+  const ds8 = resample(ds16, 16000, 8000);
+  const pe8 = new Float32Array(ds8.length);
+  pe8[0] = ds8[0] || 0;
+  for (let i = 1; i < ds8.length; i++) pe8[i] = ds8[i] - 0.97 * ds8[i - 1];
+  const fW = 320;
+  const off8 = Math.max(0, pe8.length - fW);
+  const seg8 = new Float32Array(fW);
+  for (let k = 0; k < fW; k++) seg8[k] = (pe8[off8 + k] || 0) * LIVE_W8[k];
+  const a = lpcCoeffs(seg8, 14);
+  if (!a) return null;
+  const candP = selectFormants(formantPoles(a, 8000), L.prevF);
+  const pe16 = new Float32Array(ds16.length);
+  pe16[0] = ds16[0] || 0;
+  for (let i = 1; i < ds16.length; i++) pe16[i] = ds16[i] - 0.97 * ds16[i - 1];
+  const cW = 512;
+  const off16 = Math.max(0, pe16.length - cW);
+  const seg16 = new Float32Array(cW);
+  for (let k = 0; k < cW; k++) seg16[k] = (pe16[off16 + k] || 0) * LIVE_W16[k];
+  const candC = cepstralFormants(seg16, 16000, f0);
+  const pf = chooseTriple([candP, candC], L.prevF);
+  if (!pf) return null;
+  L.hist.push({ f1: pf[0], f2: pf[1], f3: pf[2] });
+  if (L.hist.length > 5) L.hist.shift();
+  if (L.hist.length < 2) return pf;
+  return [
+    median(L.hist.map((h) => h.f1)),
+    median(L.hist.map((h) => h.f2)),
+    median(L.hist.map((h) => h.f3)),
+  ];
+}
+
+function harmonicTilt(ds, sr, f0) {
+  const N = 1024;
+  if (!f0 || ds.length < N) return { bright: -30, h1h2: null };
+  const re = new Float64Array(N), im = new Float64Array(N);
+  const w = hamming(N);
+  const off = ds.length - N;
+  for (let i = 0; i < N; i++) re[i] = (ds[off + i] || 0) * w[i];
+  fft(re, im);
+  const binHz = sr / N;
+  let lo = 0, hi = 0;
+  for (let b = 1; b < N / 2; b++) {
+    const f = b * binHz;
+    const m = re[b] * re[b] + im[b] * im[b];
+    if (f <= 1000) lo += m;
+    if (f >= 2000 && f <= 4000) hi += m;
+  }
+  const bright = 10 * Math.log10((hi + 1e-12) / (lo + 1e-12));
+  const peak = (f) => {
+    let best = 0;
+    const b0 = Math.max(1, Math.round(f / binHz));
+    for (let b = b0 - 1; b <= b0 + 1; b++) {
+      if (b < 1 || b >= N / 2) continue;
+      const m = Math.hypot(re[b], im[b]);
+      if (m > best) best = m;
+    }
+    return best;
+  };
+  let h1h2 = null;
+  if (f0 * 2 < (N / 2 - 2) * binHz) {
+    const a1 = peak(f0), a2 = peak(f0 * 2);
+    if (a1 > 0 && a2 > 0) h1h2 = clamp(20 * Math.log10(a1 / a2), -30, 40);
+  }
+  return { bright, h1h2 };
+}
+
+function liveColumn(ds16) {
+  const L = S.live;
+  if (ds16.length < 512) return;
+  const re = new Float64Array(512), im = new Float64Array(512);
+  const off = ds16.length - 512;
+  for (let i = 0; i < 512; i++) re[i] = (ds16[off + i] || 0) * LIVE_W16[i];
+  fft(re, im);
+  const head = L.specHead;
+  for (let b = 0; b < LIVE_BINS; b++) {
+    const mag = Math.hypot(re[b], im[b]);
+    const db = 20 * Math.log10(mag / 128 + 1e-9);
+    L.spec[head * LIVE_BINS + b] = db;
+    if (db > L.specMax) L.specMax = db;
+  }
+  L.specMax = Math.max(L.specMax - 0.15, -50);
+  L.specT[head] = L.now;
+  L.specHead = (head + 1) % LIVE_COLS;
+  L.specCount = Math.min(LIVE_COLS, L.specCount + 1);
+  L.imgDirty = true;
+}
+
+function refreshLiveAnalysis(force) {
+  const L = S.live;
+  if (!L.frames.length) return;
+  const an = S.analysis && S.analysis.live ? S.analysis : emptyLive();
+  if (force || L.now - L.lastSummary >= 0.18 || !L.summary) {
+    L.lastSummary = L.now;
+    L.summary = liveSummary();
+  }
+  an.frames = L.frames;
+  an.nFrames = L.frames.length;
+  an.dur = Math.max(0.1, L.now);
+  an.durFull = an.dur;
+  an.summary = L.summary || emptyLive().summary;
+  S.analysis = an;
+  if (L.active) {
+    S.playhead = L.now;
+    S.duration = an.dur;
+  }
+}
+
+function liveSummary() {
+  const L = S.live;
+  const fr = L.frames;
+  if (!fr.length) return emptyLive().summary;
+  const now = L.now;
+  const recent = fr.filter((f) => f.t > now - 8);
+  const voiced = recent.filter((f) => f.f0 > 0 && f.conf > 0.45);
+  const allVoiced = fr.filter((f) => f.f0 > 0 && f.conf > 0.45);
+  const n = fr.length;
+  const fps = n > 1 && fr[n - 1].t > fr[0].t ? (n - 1) / (fr[n - 1].t - fr[0].t) : 20;
+  const formFrames = recent.filter((f) => f.f1 > 150 && f.f2 > f.f1 && f.f3 > f.f2);
+  const mf = (key) => (formFrames.length ? median(formFrames.map((f) => f[key])) : 0);
+  const f1 = mf('f1'), f2 = mf('f2'), f3 = mf('f3');
+  const levels = recent.map((f) => f.level).filter((v) => v > 0.0005);
+  const hs = recent.filter((f) => f.h1h2 != null).map((f) => f.h1h2);
+  let vib = null;
+  const gaps = [];
+  for (let i = 1; i < recent.length; i++) gaps.push(recent[i].t - recent[i - 1].t);
+  const gapMed = gaps.length ? median(gaps) : 0;
+  const gapMad = gaps.length ? median(gaps.map((d) => Math.abs(d - gapMed))) : 0;
+  const regular = gapMed > 0.02; // vibratoScan tolerates irregular spacing
+  void gapMad;
+  if (regular && recent.length >= 18) {
+    const v = vibratoScan(recent);
+    if (v && v.depth < 400 && v.rate < 15) vib = v;
+  }
+  let vtl = 0;
+  if (f1 > 0 && f2 > 0 && f3 > 0) {
+    vtl = (35000 / (4 * f1) + (3 * 35000) / (4 * f2) + (5 * 35000) / (4 * f3)) / 3;
+  }
+  return {
+    f0min: allVoiced.length ? Math.min(...allVoiced.map((f) => f.f0)) : 0,
+    f0max: allVoiced.length ? Math.max(...allVoiced.map((f) => f.f0)) : 0,
+    f0avg: voiced.length ? voiced.reduce((s, f) => s + f.f0, 0) / voiced.length : 0,
+    vib,
+    f1, f2, f3, vtl,
+    vowel: f1 > 0 && f2 > 0 ? nearestVowel(f1, f2) : null,
+    db: levels.length ? 20 * Math.log10(median(levels)) : -60,
+    voicedDur: voiced.length / fps,
+    nVoiced: voiced.length,
+    h1h2: hs.length >= 3 ? median(hs) : null,
+  };
+}
+
+function buildLiveImage() {
+  const L = S.live;
+  const c = L.img || document.createElement('canvas');
+  c.width = Math.max(1, L.specCount);
+  c.height = LIVE_ROWS;
+  const ig = c.getContext('2d');
+  const idt = ig.createImageData(c.width, LIVE_ROWS);
+  const d = idt.data;
+  const floor = L.specMax - 58;
+  const range = Math.max(1, L.specMax - floor);
+  const start = (L.specHead - L.specCount + LIVE_COLS) % LIVE_COLS;
+  for (let x = 0; x < c.width; x++) {
+    const col = (start + x) % LIVE_COLS;
+    for (let r = 0; r < LIVE_ROWS; r++) {
+      const f = LIVE_FMIN * Math.pow(LIVE_FMAX / LIVE_FMIN, 1 - r / (LIVE_ROWS - 1));
+      const b = clamp(Math.round(f / LIVE_SPEC_HZ), 0, LIVE_BINS - 1);
+      let v = (L.spec[col * LIVE_BINS + b] - floor) / range;
+      v = v < 0 ? 0 : v > 1 ? 1 : v;
+      v = Math.pow(v, 0.82);
+      const idx = (v * 255) | 0;
+      const o = (r * c.width + x) * 4;
+      d[o] = SPEC_LUT[idx * 3];
+      d[o + 1] = SPEC_LUT[idx * 3 + 1];
+      d[o + 2] = SPEC_LUT[idx * 3 + 2];
+      d[o + 3] = 255;
+    }
+  }
+  ig.putImageData(idt, 0, 0);
+  L.img = c;
+  L.imgDirty = false;
+}
+
+function drawLiveTimeline() {
+  const cv = $('timelineCanvas');
+  if (!cv) return;
+  const { w, h } = fitCanvas(cv);
+  const g = cv.getContext('2d');
+  const L = S.live;
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(6,17,26,0.92)';
+  g.fillRect(0, 0, w, h);
+  const pad = 8, top = 26, bottom = 20;
+  const H = Math.max(40, h - top - bottom);
+  const IW = w - pad * 2;
+  const logMin = Math.log(LIVE_FMIN), logSpan = Math.log(LIVE_FMAX / LIVE_FMIN);
+  const yOf = (f) => top + H - ((Math.log(clamp(f, LIVE_FMIN, LIVE_FMAX)) - logMin) / logSpan) * H;
+  g.font = '9px "JetBrains Mono", monospace';
+  g.textBaseline = 'middle';
+  for (const f of [250, 500, 1000, 2000, 4000]) {
+    const y = yOf(f);
+    if (y < top + 2 || y > top + H - 2) continue;
+    g.strokeStyle = 'rgba(255,255,255,0.07)';
+    g.beginPath(); g.moveTo(pad, y); g.lineTo(pad + IW, y); g.stroke();
+    if (w > 420) {
+      g.fillStyle = 'rgba(200,225,235,0.32)';
+      g.textAlign = 'left';
+      g.fillText(f >= 1000 ? f / 1000 + 'k' : String(f), pad + 3, y - 5);
+    }
+  }
+  const now = L.now;
+  const xOf = (t) => pad + (1 - (now - t) / LIVE_SPAN) * IW;
+  if (!L.specCount) {
+    g.fillStyle = 'rgba(190,225,235,0.5)';
+    g.font = '11px Pretendard, system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(L.active ? '마이크를 켜고 소리를 내면 여기에 쌓입니다' : '실시간 마이크를 켜면 이 자리에 스펙트로그램이 흐릅니다', w / 2, top + H / 2);
+  } else {
+    if (L.imgDirty || !L.img) buildLiveImage();
+    const start = (L.specHead - L.specCount + LIVE_COLS) % LIVE_COLS;
+    const tStart = L.specT[start];
+    const x0 = clamp(xOf(tStart), pad, pad + IW);
+    const x1 = clamp(xOf(now), pad, pad + IW);
+    if (x1 - x0 > 1) {
+      g.save();
+      g.imageSmoothingEnabled = true;
+      g.drawImage(L.img, 0, 0, L.img.width, L.img.height, x0, top, x1 - x0, H);
+      g.restore();
+    }
+  }
+
+  /* pitch track over the same window */
+  g.beginPath();
+  let pen = false;
+  for (const f of L.frames) {
+    if (f.t < now - LIVE_SPAN) { pen = false; continue; }
+    if (!(f.f0 > 0)) { pen = false; continue; }
+    const x = clamp(xOf(f.t), pad, pad + IW);
+    const y = yOf(f.f0);
+    if (!pen) { g.moveTo(x, y); pen = true; } else g.lineTo(x, y);
+  }
+  g.strokeStyle = 'rgba(94,234,212,0.95)';
+  g.lineWidth = 1.8;
+  g.stroke();
+  for (const f of L.frames) {
+    if (f.t < now - LIVE_SPAN) continue;
+    const x = clamp(xOf(f.t), pad, pad + IW);
+    for (const pair of [['f1', 'rgba(255,209,102,0.55)'], ['f2', 'rgba(79,209,197,0.55)']]) {
+      const fv = f[pair[0]];
+      if (!(fv > LIVE_FMIN && fv < LIVE_FMAX)) continue;
+      g.fillStyle = pair[1];
+      g.fillRect(x - 0.6, yOf(fv) - 0.6, 1.4, 1.4);
+    }
+  }
+
+  g.textBaseline = 'alphabetic';
+  g.font = '600 9px "JetBrains Mono", monospace';
+  g.textAlign = 'left';
+  g.fillStyle = L.active ? 'rgba(255,120,150,0.95)' : 'rgba(160,190,200,0.72)';
+  g.fillText(L.active ? '● LIVE' : '■ 정지', pad + 2, 16);
+  g.fillStyle = 'rgba(190,225,235,0.5)';
+  g.textAlign = 'right';
+  g.fillText('최근 ' + LIVE_SPAN + '초 · 음높이 궤적', w - pad, 16);
+}
+
+/* ---------------- HUD ---------------- */
+let hudTimer = 0;
+function updateHud() {
+  const fr = frameAt(S.playhead);
+  const anyF0 = fr && fr.f0 > 0 ? fr.f0 : (S.mode === 'sim' ? midiToFreq(S.sim.midi) : 0);
+  if (anyF0 > 0) {
+    S.dispF0 = S.dispF0 ? lerp(S.dispF0, anyF0, 0.45) : anyF0;
+    const ni = noteInfo(S.dispF0);
+    $('hudNote').textContent = ni.label;
+    $('hudCents').textContent = (ni.cents >= 0 ? '+' : '') + ni.cents + '¢';
+    $('hudHz').textContent = S.dispF0.toFixed(1) + ' Hz';
+    S.lastF0 = anyF0;
+  } else {
+    $('hudNote').textContent = '—';
+    $('hudCents').textContent = '';
+    $('hudHz').textContent = '무성 구간';
+  }
+  const an = S.analysis;
+  $('hudReg').textContent = REG_KR[frameRegister(fr, S.mode, S.sim)];
+  if (an && an.summary.vib && an.summary.vib.depth >= 8) {
+    $('hudVib').textContent = an.summary.vib.rate.toFixed(1) + ' Hz · ±' + an.summary.vib.depth.toFixed(0) + '¢';
+  } else {
+    $('hudVib').textContent = '거의 없음';
+  }
+  const lv = fr ? fr.level : 0;
+  $('hudDb').textContent = lv > 0.001 ? Math.round(20 * Math.log10(lv)) + ' dB' : '—';
+  const vowelObj = S.mode === 'sim' ? VOWELS[S.sim.vowel] : (an && an.summary.vowel ? an.summary.vowel : null);
+  $('hudVowel').textContent = vowelObj ? (S.mode === 'sim' ? '[설정 ' : '[추정 ') + vowelObj.sym + ']' : '—';
+  $('hudTime').textContent = fmtTime(S.playhead);
+  const tlNode = $('tlTime').firstChild;
+  if (tlNode) tlNode.nodeValue = fmtTime(S.playhead) + ' ';
+  $('sgTongue').textContent = tongueWord(S.shape);
+  $('sgLips').textContent = S.shape.round > 0.55 ? '둥글게' : S.shape.jaw > 0.6 ? '크게 벌림' : '넓게';
+  $('sgVelum').textContent = S.sim.nasal && S.mode === 'sim' ? '열림' : '닫힘';
+  $('sgLength').textContent = an && an.summary.vtl > 0 ? an.summary.vtl.toFixed(1) + ' cm' : '—';
+}
+
+function tongueWord(sh) {
+  const hi = sh.height > 0.66 ? '높음' : sh.height > 0.33 ? '중간' : '낮음';
+  const fb = sh.front > 0.66 ? '앞' : sh.front > 0.33 ? '가운데' : '뒤';
+  return fb + ' · ' + hi;
+}
+
+/* ---------------- main loop ---------------- */
+let lastT = 0;
+function loop(now) {
+  S.loopCount = (S.loopCount || 0) + 1;
+  try {
+    loopFrame(now);
+  } catch (err) {
+    if (!S.loopErr) S.loopErr = String((err && err.stack) || err);
+  }
+  requestAnimationFrame(loop);
+}
+
+function loopFrame(now) {
+  if (!lastT) lastT = now;
+  const dt = clamp((now - lastT) / 1000, 0, 0.06);
+  lastT = now;
+  S.animT += dt;
+
+  if (S.live.active) tickLive(now);
+  const an = S.analysis;
+  if (an && S.playing) {
+    S.playhead += dt * S.rate;
+    if (S.playhead >= an.dur) {
+      S.playhead = 0;
+      restartAudio();
+    }
+  }
+
+  const fr = frameAt(S.playhead);
+  const isSim = S.mode === 'sim';
+  const regKey = frameRegister(fr, S.mode, S.sim);
+  const reg = REGISTERS[regKey];
+
+  /* target vocal-tract shape */
+  let target;
+  if (isSim) {
+    const v = VOWELS[S.sim.vowel];
+    target = { height: v.height, front: v.front, round: v.round, jaw: v.jaw };
+  } else if (fr && fr.f1 > 150 && fr.f2 > 150) {
+    const v = nearestVowel(fr.f1, fr.f2);
+    target = {
+      height: clamp((800 - fr.f1) / 550, 0.03, 1),
+      front: clamp((fr.f2 - 700) / 1600, 0.03, 1),
+      round: v.round, jaw: v.jaw,
+    };
+  } else {
+    target = S.shape;
+  }
+  const k = 1 - Math.pow(0.001, dt);
+  for (const key of ['height', 'front', 'round', 'jaw']) {
+    S.shape[key] = lerp(S.shape[key], target[key], k);
+  }
+
+  const f0vis = fr && fr.f0 > 0 ? fr.f0 : (isSim ? midiToFreq(S.sim.midi) : S.lastF0);
+  S.lastF0 = f0vis;
+  const norm = clamp(Math.log2(f0vis / 80) / 4.6, 0, 1);
+  const appHz = 2.2 + 2.6 * norm;
+  S.animT = S.animT % 1000;
+  S.gPhase = (S.gPhase || 0) + dt * appHz;
+
+  const level = fr ? clamp((20 * Math.log10(Math.max(1e-5, fr.level)) + 44) / 36, 0.2, 1) : 0.35;
+
+  /* glottis */
+  const gcv = $('glottisCanvas');
+  const gsz = fitCanvas(gcv);
+  drawGlottis(gcv.getContext('2d'), gsz.w, gsz.h, {
+    phase: S.gPhase, t: S.animT, reg: regKey, level, f0: f0vis,
+  });
+  const oq = reg.oq;
+  const p = S.gPhase % 1;
+  const open01 = p < oq ? 0.5 * (1 - Math.cos((Math.PI * p) / oq)) : 0.5 * (1 + Math.cos((Math.PI * (p - oq)) / (1 - oq)));
+
+  /* sagittal */
+  const scv = $('sagittalCanvas');
+  const ssz = fitCanvas(scv);
+  const shapeV = { ...VOWELS.a, ...S.shape };
+  drawSagittal(scv.getContext('2d'), ssz.w, ssz.h, {
+    t: S.animT, phase: S.gPhase, level,
+    vowel: shapeV, nasal: isSim && S.sim.nasal, open: open01,
+  });
+
+  drawTimeline();
+  drawVowelChart();
+  drawRange();
+
+  /* text readouts at ~8 Hz */
+  if (now - hudTimer > 110) {
+    hudTimer = now;
+    updateHud();
+    $('glOpen').textContent = Math.round(oq * 100) + '%';
+    $('glHz').textContent = fmtHz(f0vis);
+    $('glWave').textContent = open01 > 0.05 ? (level > 0.55 ? '강함' : '보통') : '접촉';
+    $('glBadgeSlow').textContent = '슬로모션 ×' + Math.round(f0vis / appHz);
+    $('glTag').textContent = 'STROBE · ' + appHz.toFixed(1) + ' Hz';
+    const fr2 = frameAt(S.playhead);
+    $('vowelBadge').textContent = isSim
+      ? '설정 [' + VOWELS[S.sim.vowel].sym + '] · 측정 F1·F2'
+      : (fr2 && fr2.f1 > 150 ? '[' + nearestVowel(fr2.f1, fr2.f2).sym + ']에 가까움' : '—');
+  }
+}
+
+/* ---------------- events ---------------- */
+function buildControls() {
+  const vw = $('vowelChips');
+  for (const key of ['a', 'e', 'i', 'o', 'u']) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + (key === S.sim.vowel ? ' is-on' : '');
+    b.dataset.vowel = key;
+    b.innerHTML = '<span class="ph">[' + VOWELS[key].sym + ']</span><small>' + VOWELS[key].kr + '</small>';
+    b.addEventListener('click', () => {
+      S.sim.vowel = key;
+      updateSimControls();
+      scheduleRegen(false);
+    });
+    vw.appendChild(b);
+  }
+  const rw = $('regChips');
+  for (const key of ['M1', 'M2', 'F']) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + (key === S.sim.register ? ' is-on' : '');
+    b.dataset.reg = key;
+    b.innerHTML = regChipText(key);
+    b.addEventListener('click', () => {
+      S.sim.register = key;
+      updateSimControls();
+      scheduleRegen(false);
+    });
+    rw.appendChild(b);
+  }
+}
+
+function regChipText(key) {
+  const r = REGISTERS[key];
+  return '<span class="ph">' + r.code + '</span><small>' + r.name + '</small>';
+}
+
+function attachEvents() {
+  $('pitchSlider').addEventListener('input', (e) => {
+    S.sim.midi = parseInt(e.target.value, 10);
+    const f0 = midiToFreq(S.sim.midi);
+    $('pitchRead').textContent = noteInfo(f0).label + ' · ' + f0.toFixed(1) + ' Hz';
+  });
+  $('pitchSlider').addEventListener('change', () => scheduleRegen(S.playing));
+
+  $('vibToggle').addEventListener('change', (e) => {
+    S.sim.vib = e.target.checked;
+    scheduleRegen(S.playing);
+  });
+  $('vibDepth').addEventListener('input', (e) => {
+    S.sim.vibDepth = parseInt(e.target.value, 10);
+    $('vibRead').textContent = S.sim.vibRate.toFixed(1) + ' Hz · ' + S.sim.vibDepth + '¢';
+  });
+  $('vibDepth').addEventListener('change', () => scheduleRegen(S.playing));
+
+  for (const b of document.querySelectorAll('#nasalChips .chip')) {
+    b.addEventListener('click', () => {
+      S.sim.nasal = b.dataset.nasal === '1';
+      if (S.mode === 'file') S.mode = 'sim';
+      updateSimControls();
+      scheduleRegen(S.playing);
+    });
+  }
+
+  $('btnSing').addEventListener('click', () => regenerate({ play: true }));
+  $('btnSaveWav').addEventListener('click', saveWav);
+  $('btnPlay').addEventListener('click', togglePlay);
+  const micBtn = $('btnMic');
+  if (micBtn) micBtn.addEventListener('click', () => { startMic(); });
+
+  for (const b of document.querySelectorAll('.speed')) {
+    b.addEventListener('click', () => {
+      S.rate = parseFloat(b.dataset.rate);
+      syncTransport();
+      if (S.playing) startAudio();
+    });
+  }
+
+  const tcv = $('timelineCanvas');
+  const timeAt = (e) => {
+    const r = tcv.getBoundingClientRect();
+    const pad = 8;
+    const x = clamp(e.clientX - r.left, pad, r.width - pad);
+    return ((x - pad) / (r.width - pad * 2)) * S.duration;
+  };
+  tcv.addEventListener('pointerdown', (e) => {
+    if (!S.analysis || S.mode === 'live') return;
+    scrubbing = true;
+    try { tcv.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    seek(timeAt(e));
+    e.preventDefault();
+  });
+  tcv.addEventListener('pointermove', (e) => {
+    if (!S.analysis) return;
+    if (scrubbing) seek(timeAt(e));
+    else TL.hover = timeAt(e);
+  });
+  const endScrub = () => { scrubbing = false; };
+  tcv.addEventListener('pointerup', endScrub);
+  tcv.addEventListener('pointercancel', endScrub);
+  tcv.addEventListener('pointerleave', () => { TL.hover = null; });
+
+  $('fileInput').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) loadFile(f);
+    e.target.value = '';
+  });
+  $('btnClearFile').addEventListener('click', () => {
+    $('fileRow').hidden = true;
+    regenerate({ play: false });
+  });
+
+  const ro = new ResizeObserver(() => { TL.cache = null; });
+  ro.observe(document.body);
+  window.addEventListener('resize', () => { TL.cache = null; });
+}
+
+/* ---------------- boot ---------------- */
+async function boot() {
+  buildControls();
+  updateSimControls();
+  attachEvents();
+  syncTransport();
+  requestAnimationFrame(loop);
+  window.__VTL = {
+    S,
+    ready: false,
+    frameAt,
+    seek: (t) => seek(t),
+    play,
+    pause,
+    summary: () => (S.analysis ? JSON.parse(JSON.stringify(S.analysis.summary)) : null),
+    simulate: (patch) => { Object.assign(S.sim, patch || {}); updateSimControls(); return regenerate({ play: false }); },
+    loadWavBase64: async (b64, name) => {
+      const bin = atob(b64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      const file = new File([arr], name || 'test.wav', { type: 'audio/wav' });
+      return loadFile(file);
+    },
+    get state() { return { mode: S.mode, playhead: S.playhead, playing: S.playing, duration: S.duration, src: S.sourceName }; },
+    dbg: () => ({ lpcCoeffs, lpcEnvelope, pickFormants, frames: S.analysis ? S.analysis.frames.slice(0, 6) : null }),
+    liveState: () => ({
+      active: S.live.active,
+      status: S.live.status,
+      frames: S.live.frames.length,
+      now: +S.live.now.toFixed(2),
+      duration: +S.duration.toFixed(2),
+      reg: S.live.reg,
+      loopCount: S.loopCount || 0,
+      loopErr: S.loopErr || null,
+      sampleRate: actx ? actx.sampleRate : 0,
+      lastPump: S.live.lastPump,
+      summary: S.live.summary ? JSON.parse(JSON.stringify(S.live.summary)) : null,
+      msg: $('micStatus') ? $('micStatus').textContent : '',
+      mode: S.mode,
+      last: S.live.frames.length ? { ...S.live.frames[S.live.frames.length - 1] } : null,
+    }),
+    dbgVib: () => {
+      const L = S.live;
+      const recent = L.frames.filter((f) => f.t > L.now - 8 && f.f0 > 0);
+      const cents = recent.map((f) => +(1200 * Math.log2(f.f0 / 220)).toFixed(1));
+      return { now: L.now, total: L.frames.length, recent: recent.length, span: recent.length ? +(recent[recent.length - 1].t - recent[0].t).toFixed(2) : 0, cents: cents.slice(-40), scan: recent.length ? vibratoScan(recent) : null };
+    },
+    dbgPitch: () => {
+      const L = S.live;
+      if (!L.analyser) return null;
+      const sr = actx ? actx.sampleRate : 48000;
+      L.analyser.getFloatTimeDomainData(L.buf);
+      let sum = 0;
+      for (let i = 0; i < L.buf.length; i++) sum += L.buf[i] * L.buf[i];
+      const rms = Math.sqrt(sum / L.buf.length);
+      const ds = resample(L.buf, sr, 16000);
+      const off = Math.max(0, ds.length - 512);
+      const y = yinFrame(ds, off, 512, 16000, 60, 1250);
+      const t = trackPitch(ds, off, 512, 16000, 60, 1250);
+      return { sr, rms: +rms.toFixed(4), len: ds.length, yin: { f0: +y.f0.toFixed(2), clarity: +y.clarity.toFixed(3) }, track: { f0: +t.f0.toFixed(2), clarity: +t.clarity.toFixed(3) } };
+    },
+    startMic,
+    stopMic,
+    registerTable: async () => {
+      const out = [];
+      const keep = { ...S.sim };
+      const vowels = (new URL(location.href)).searchParams.get('vowels') || 'aiu';
+      for (const vowelKey of vowels) {
+        for (const reg of ['M1', 'M2', 'F']) {
+          for (const midi of [48, 55, 60, 64, 69, 74, 79]) {
+            Object.assign(S.sim, { vowel: vowelKey, midi, register: reg, vib: false, nasal: false });
+            const sm = synthesize(S.sim);
+            const res = await analyzeBuffer(sm, 44100, null);
+            const fr = res.frames.filter((f) => f.f0 > 0 && f.h1h2 != null);
+            const mid = res.frames[Math.floor(res.frames.length / 2)];
+            const h = fr.length ? fr.reduce((s, f) => s + f.h1h2, 0) / fr.length : null;
+            out.push({
+              vowel: vowelKey, reg, midi,
+              f0: Math.round(res.summary.f0avg),
+              h1h2: h == null ? null : +h.toFixed(1),
+              bright: +(res.frames.reduce((s, f) => s + (f.bright || 0), 0) / res.frames.length).toFixed(1),
+              guess: frameRegister(mid, 'file', S.sim),
+            });
+          }
+        }
+      }
+      Object.assign(S.sim, keep);
+      return out;
+    },
+    dbgPoles: (vowel, midi) => {
+      const keep = { ...S.sim };
+      Object.assign(S.sim, { vowel, midi, register: 'M1', vib: false, nasal: false });
+      const sm = synthesize(S.sim);
+      Object.assign(S.sim, keep);
+      const ds = resample(resample(sm, 44100, ANALYSIS_SR), ANALYSIS_SR, 8000);
+      const fW = 256, win = hamming(fW);
+      const pe = new Float32Array(ds.length);
+      pe[0] = ds[0];
+      for (let i = 1; i < ds.length; i++) pe[i] = ds[i] - 0.97 * ds[i - 1];
+      const off = 12000;
+      const seg = new Float32Array(fW);
+      for (let k = 0; k < fW; k++) seg[k] = pe[off + k] * win[k];
+      const a = lpcCoeffs(seg, 14);
+      return { truth: VOWELS[vowel].f.slice(0, 3), poles: formantPoles(a, 8000).map((p) => ({ f: Math.round(p.f), bw: Math.round(p.bw) })), cep: cepstralFormants((() => { const cw = 512, cwin = hamming(cw); const s2 = new Float32Array(cw); for (let k = 0; k < cw; k++) s2[k] = pe[off + k] * cwin[k]; return s2; })(), 8000, midiToFreq(midi)) };
+    },
+    dbgAll: async () => {
+      const out = {};
+      const keep = { ...S.sim };
+      for (const key of ['a', 'e', 'i', 'o', 'u']) {
+        for (const midi of [48, 60, 69]) {
+          Object.assign(S.sim, { vowel: key, midi, register: 'M1', vib: true, nasal: false });
+          const sm = synthesize(S.sim);
+          const res = await analyzeBuffer(sm, 44100, null);
+          out[key + '_' + midi] = {
+            truth: VOWELS[key].f.slice(0, 3),
+            got: [Math.round(res.summary.f1), Math.round(res.summary.f2), Math.round(res.summary.f3)],
+            vowel: res.summary.vowel ? res.summary.vowel.key : null,
+            f0: Math.round(res.summary.f0avg),
+          };
+        }
+      }
+      Object.assign(S.sim, keep);
+      return out;
+    },
+    dbgEnv: () => {
+      const s = synthesize(S.sim);
+      const ds2 = resample(s, 44100, ANALYSIS_SR);
+      const fW = 512, win2 = hamming(fW);
+      const pe = new Float32Array(ds2.length);
+      pe[0] = ds2[0];
+      for (let i = 1; i < ds2.length; i++) pe[i] = ds2[i] - 0.97 * ds2[i - 1];
+      const fr = []; for (let f = 150; f <= 4600; f += 25) fr.push(f);
+      const out = [];
+      for (const off of [16000, 44100, 70000]) {
+        const seg = new Float32Array(fW);
+        for (let k = 0; k < fW; k++) seg[k] = pe[off + k] * win2[k];
+        const a = lpcCoeffs(seg, 12);
+        const env = new Float32Array(fr.length);
+        lpcEnvelope(a, fr, ANALYSIS_SR, env);
+        const rr = [];
+        for (let k = 0; k <= 4; k++) { let s2 = 0; for (let i = k; i < seg.length; i++) s2 += seg[i] * seg[i - k]; rr.push(+(s2 / (seg[0] * seg[0] * seg.length + 1e-12)).toFixed(3)); }
+        out.push({ off, a: Array.from(a).map((v) => +v.toFixed(3)), pe: pickFormants(env, fr), r: rr, rms: +Math.sqrt(seg.reduce((s2, v) => s2 + v * v, 0) / seg.length).toFixed(4), env: Array.from(env).map((v) => Math.round(v)) });
+      }
+      return out;
+    },
+  };
+  await regenerate({ play: false });
+  window.__VTL.ready = true;
+}
+
+boot().catch((err) => {
+  console.error(err);
+  const el = $('sourceLabel');
+  if (el) el.textContent = '초기화 오류';
+});
+})();
