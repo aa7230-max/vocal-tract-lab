@@ -2208,6 +2208,7 @@ function updateReport(an) {
 function setAnalysis(res, opts) {
   const o = opts || {};
   res.id = ++analysisId;
+  if (!S.live.active && $('micStatus')) micStatus('idle');
   S.analysis = res;
   S.duration = res.dur;
   abuf = null;
@@ -2432,7 +2433,7 @@ function stopMic(opts) {
   if (L.status === 'live') L.status = 'idle';
   micButton(false);
   if (!was) return;
-  if (o.silent) return;
+  if (o.silent) { micStatus('idle'); return; }
   if (L.frames.length) {
     micStatus('paused');
     setSourceChip('마이크 정지 · ' + fmtTime(L.now));
@@ -3015,6 +3016,7 @@ function loopFrame(now) {
   if (now - hudTimer > 110) {
     hudTimer = now;
     updateHud();
+    updateBadges();
     $('glOpen').textContent = Math.round(oq * 100) + '%';
     $('glHz').textContent = fmtHz(f0vis);
     $('glWave').textContent = open01 > 0.05 ? (level > 0.55 ? '강함' : '보통') : '접촉';

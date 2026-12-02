@@ -743,3 +743,5 @@ body {
 /* ---------------- live / transport ---------------- */
 .play-btn:disabled { opacity: .4; cursor: default; }
 .mic-status.show { white-space: normal; }
+
+[hidden] { display: none !important; }
