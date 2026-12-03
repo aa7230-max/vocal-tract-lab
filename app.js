@@ -3533,6 +3533,274 @@ function coachLine(ev) {
   return { tone: 'good', text: '지지 안정 · 모음 형태 유지하며 호흡을 고르게' };
 }
 
+/* ============================================================
+   실시간 조언 알림 — 헤더 아래 고정 배너
+   소리가 실제로 들어오는 동안에만 지금 상태와 한 줄 조언을 보여 준다.
+   · 문구는 후보가 1.3초 이상 유지될 때만 바뀐다(과긴장으로 올라갈 때는 0.65초).
+   · 한 문구는 최소 0.9초 머문다.
+   · 소리가 끊기면 2초간 마지막 조언을 남긴 뒤 대기로 돌아간다.
+   ============================================================ */
+const ALERT_KEY = 'vtl.alert.v1';
+const AL_SWITCH_MS = 1300;
+const AL_SWITCH_FAST_MS = 650;
+const AL_MIN_DWELL_MS = 900;
+const AL_HOLD_MS = 2000;
+const AL = {
+  on: true,
+  cur: null, curAt: 0,
+  pend: null, pendAt: 0, pendCand: null,
+  lastVoicedAt: -1e9,
+  painted: '', hz: 0, tension: null,
+};
+
+function loadAlertPref() {
+  try {
+    const p = JSON.parse(localStorage.getItem(ALERT_KEY) || 'null');
+    if (p && typeof p.on === 'boolean') AL.on = p.on;
+  } catch (e) { /* storage unavailable */ }
+}
+function saveAlertPref() {
+  try { localStorage.setItem(ALERT_KEY, JSON.stringify({ on: AL.on })); } catch (e) { /* ignore */ }
+}
+function alertSeverity(level) {
+  return level === 'hot' ? 3 : level === 'caution' ? 2 : level === 'good' ? 1 : 0;
+}
+
+/* 지금 실제로 소리가 들어오고 있는가 (실시간 마이크 · 시뮬레이터 · 파일 재생) */
+function alertVoiceNow() {
+  if (S.mode === 'live') {
+    const L = S.live;
+    const last = L.frames.length ? L.frames[L.frames.length - 1] : null;
+    return !!(L.active && last && (L.now - last.t) < 0.45 && last.f0 > 0 && last.conf > 0.4);
+  }
+  if (!S.playing) return false;
+  const fr = frameAt(S.playhead);
+  return !!(fr && fr.f0 > 0);
+}
+
+function alertVowelSym() {
+  if (S.mode === 'sim') return VOWELS[S.sim.vowel] ? VOWELS[S.sim.vowel].sym : null;
+  const an = S.analysis;
+  const v = an && an.summary && an.summary.vowel;
+  return v && v.sym ? v.sym : null;
+}
+
+/* ① 지금 내 소리 — 음정 · 성구 · 모음 (웃줄) / 공명 · 목·혀 텐션 · 지지 (아랫줄) */
+function alertStateText(ev, fr) {
+  const parts = [];
+  const hz = AL.hz > 0 ? AL.hz : ev.f0;
+  if (hz > 0) parts.push(noteLabel(hz) + ' ' + Math.round(hz) + 'Hz');
+  const reg = REG_KR[frameRegister(fr, S.mode, S.sim)];
+  if (reg) parts.push(reg.replace(' M1', '').replace(' M2', ''));
+  const sym = alertVowelSym();
+  if (sym) parts.push('[' + sym + ']');
+  return parts.join(' · ');
+}
+
+function alertMetricsText(ev) {
+  const ten = AL.tension == null ? (ev.tension ? ev.tension.score : null) : Math.round(AL.tension);
+  const parts = [];
+  parts.push('공명 ' + (ev.band == null ? '—' : ev.bandLabel));
+  parts.push('목·혀 텐션 ' + (ten == null ? '—' : ten));
+  parts.push('지지 ' + (ev.support ? ev.support.score : '—'));
+  return parts.join(' · ');
+}
+
+/* ② 우선순위 진단 + 한 줄 처방
+   목 텐션 과다 > 혀 눌림 > 살짝 조임 > 기식 > 빠사지오 > 고음 > 공명 > 호흡 지지 > 안정 */
+function alertCandidate(ev, tenSm) {
+  const style = styleMode();
+  const ten = ev.tension;
+  const curKey = AL.cur && AL.cur.key ? AL.cur.key : '';
+  /* 부드럽게 다듬은 텐션으로 판단하고, 경계에서는 히스테리시스를 둔다 */
+  const sc = tenSm != null ? tenSm : (ten ? ten.score : null);
+  const pressOn = curKey.indexOf('press') === 0;
+  const tightOn = curKey.indexOf('tighten') === 0;
+  const t = ev.tongue || {};
+  const zone = ev.zone || { code: 0 };
+  const f1f0 = ev.f1f0 || 0;
+  const coverLim = style === 'classical' ? 3.4 : 4.6;
+
+  if (sc != null && sc >= (pressOn ? 74 : 78)) {
+    return {
+      key: 'press', level: 'hot', badge: '과긴장',
+      advice: style === 'belting'
+        ? '목으로 밀어 올리고 있어요 → 광대를 올리고 하복부 탄성으로 받쳐 보세요'
+        : '목에 소리가 붙들려요 → 턱 힘 빼고 광대 쪽으로 소리를 띄워 보세요',
+    };
+  }
+  if (t.backed) {
+    return {
+      key: 'root', level: 'caution', badge: '주의',
+      advice: "혀뿌리가 뒤로 눌려요 → '이' 느낌으로 설대를 가볍게 띄워 보세요",
+    };
+  }
+  if (sc != null && sc >= (tightOn ? 56 : 62)) {
+    return {
+      key: 'tighten', level: 'caution', badge: '주의',
+      advice: '살짝 조이고 있어요 → 어깨를 내리고 숨을 먼저 내보낸 뒤 소리를 얹어 보세요',
+    };
+  }
+  if (ev.add && ev.add.add < 0.22) {
+    return {
+      key: 'breathy', level: 'caution', badge: '주의',
+      advice: '성문이 덜 닫혀 바람이 섞여요 → 숨을 조금 줄이고 성대 접촉을 살짝 더해 보세요',
+    };
+  }
+  if (zone.code === 1 || zone.code === 2) {
+    const tag = zone.code === 2 ? '2차 빠사지오' : '1차 빠사지오';
+    if (style === 'classical') {
+      return f1f0 > coverLim
+        ? { key: 'pass-open' + zone.code, level: 'caution', badge: '주의',
+          advice: tag + '에서 모음이 열렸어요 → [ɔ]처럼 둥글게 좁히고 턱은 그대로 두세요' }
+        : { key: 'pass-ok' + zone.code, level: 'good', badge: '안정',
+          advice: tag + ' 커버링 안정 → 이 느낌 그대로 유지!' };
+    }
+    if (ev.weakBand) {
+      return { key: 'pass-ring' + zone.code, level: 'caution', badge: '주의',
+        advice: '벨팅 · 트웽 링이 약해요 → 광대를 올리고 연구개를 높게 유지해 보세요' };
+    }
+    if (f1f0 > coverLim) {
+      return { key: 'pass-open' + zone.code, level: 'caution', badge: '주의',
+        advice: '벨팅 · 모음이 너무 열려 소리가 퍼져요 → 광대 쪽으로 모아 보세요' };
+    }
+    return { key: 'pass-ok' + zone.code, level: 'good', badge: '안정',
+      advice: tag + '에서 흉성과 링이 균형 → 그대로 유지!' };
+  }
+  if (zone.code >= 3) {
+    return { key: 'high', level: 'caution', badge: '주의',
+      advice: '2차 위 고음이에요 → 지지를 유지하고 턱 힘을 빼며 모음을 살짝 덮어 보세요' };
+  }
+  if (ev.weakBand) {
+    return {
+      key: 'ring', level: 'caution', badge: '주의',
+      advice: style === 'belting'
+        ? '광대 링이 약해요 → 웃는 입꼬리로 광대를 올리고 연구개를 높게 유지해 보세요'
+        : '광대 울림이 약해요 → 입꼬리를 살짝 올려 소리를 광대에 얹어 보세요',
+    };
+  }
+  if (ev.support && ev.support.score < 45) {
+    return { key: 'support', level: 'caution', badge: '주의',
+      advice: '호흡이 흔들려요 → 갈비를 옆으로 열어 둔 채 숨을 고르게 내보내 보세요' };
+  }
+  if (sc == null && (ev.ring == null || !f1f0)) {
+    return { key: 'warming', level: 'idle', badge: '듣는 중',
+      advice: '소리를 잡았어요 → 조금 더 이어서 부르면 바로 조언이 나옵니다' };
+  }
+  return { key: 'steady', level: 'good', badge: '안정',
+    advice: '지지가 안정적이에요 → 이 아포지오 감각 그대로 유지!' };
+}
+
+function paintAlert(v) {
+  const box = $('liveAlert');
+  if (!box) return;
+  const sig = [v.level, v.badge, v.state, v.metrics, v.advice, v.live ? 1 : 0, v.held ? 1 : 0, v.off ? 1 : 0, AL.on ? 1 : 0].join('|');
+  if (sig === AL.painted) return;
+  AL.painted = sig;
+  box.dataset.level = v.level;
+  box.classList.toggle('is-live', !!v.live && !v.off);
+  box.classList.toggle('is-held', !!v.held && !v.off);
+  box.classList.toggle('is-off', !!v.off);
+  txt('laBadge', v.badge);
+  txt('laState', v.state);
+  const met = $('laMetrics');
+  if (met) {
+    const m = v.off ? '' : (v.metrics || '');
+    txt('laMetrics', m);
+    met.hidden = !m;
+  }
+  const adv = $('laAdvice');
+  if (adv) {
+    const next = v.off ? '' : (v.advice || '');
+    if (adv.textContent !== next) {
+      adv.textContent = next;
+      adv.classList.remove('la-in');
+      void adv.offsetWidth;
+      adv.classList.add('la-in');
+    }
+    adv.hidden = !next;
+  }
+  const btn = $('laToggle');
+  if (btn) {
+    const label = AL.on ? '알림 켜짐' : '알림 꺼짐';
+    if (btn.textContent !== label) btn.textContent = label;
+    btn.setAttribute('aria-pressed', AL.on ? 'true' : 'false');
+  }
+}
+
+function setAlertOn(on) {
+  AL.on = !!on;
+  saveAlertPref();
+  AL.painted = '';
+  updateLiveAlert(performance.now());
+}
+
+function updateLiveAlert(nowMs) {
+  if (!$('liveAlert')) return;
+  const now = nowMs == null ? performance.now() : nowMs;
+  if (!AL.on) {
+    AL.cur = null; AL.pend = null; AL.tension = null;
+    paintAlert({ level: 'idle', badge: '꺼짐', state: '실시간 조언 알림이 꺼져 있어요 · 켜면 소리에 맞춰 바로 알려드립니다', advice: '', off: true });
+    return;
+  }
+
+  const ev = S.ev;
+  const fr = frameAt(S.playhead);
+  const voiced = alertVoiceNow() && ev && ev.f0 > 0;
+
+  if (voiced) {
+    AL.lastVoicedAt = now;
+    AL.hz = AL.hz > 0 ? lerp(AL.hz, ev.f0, 0.22) : ev.f0;
+    if (ev.tension) AL.tension = AL.tension == null ? ev.tension.score : lerp(AL.tension, ev.tension.score, 0.2);
+
+    const cand = alertCandidate(ev, AL.tension);
+    const key = cand.key + '@' + cand.level;
+    if (!AL.cur) {
+      AL.cur = { ...cand, key };
+      AL.curAt = now;
+      AL.pend = null;
+    } else if (AL.cur.key !== key) {
+      if (AL.pend !== key) { AL.pend = key; AL.pendAt = now; AL.pendCand = cand; }
+      const esc = alertSeverity(cand.level) > alertSeverity(AL.cur.level);
+      const wait = esc ? AL_SWITCH_FAST_MS : AL_SWITCH_MS;
+      const dwell = now - AL.curAt;
+      if (now - AL.pendAt >= wait && (esc || dwell >= AL_MIN_DWELL_MS)) {
+        AL.cur = { ...AL.pendCand, key };
+        AL.curAt = now;
+        AL.pend = null;
+      }
+    } else {
+      AL.pend = null;
+    }
+
+    const show = AL.cur;
+    const state = alertStateText(ev, fr);
+    const metrics = alertMetricsText(ev);
+    show.state = state;
+    show.metrics = metrics;
+    paintAlert({ level: show.level, badge: show.badge, state, metrics, advice: show.advice, live: true });
+    return;
+  }
+
+  /* 소리가 끊긴 뒤 — 2초 유지 후 대기 */
+  if (AL.cur && now - AL.lastVoicedAt < AL_HOLD_MS) {
+    paintAlert({
+      level: AL.cur.level, badge: AL.cur.badge,
+      state: (AL.cur.state ? AL.cur.state + ' · ' : '') + '방금 소리 기준',
+      metrics: AL.cur.metrics, advice: AL.cur.advice, held: true,
+    });
+    return;
+  }
+
+  AL.cur = null; AL.pend = null; AL.hz = 0; AL.tension = null;
+  const idleText = S.live.active
+    ? '듣는 중 · 소리를 내면 상태와 조언이 바로 뜹니다'
+    : S.playing
+      ? '재생 중 · 소리가 들리는 동안 상태와 조언을 보여 줍니다'
+      : '소리를 내면 지금 상태와 조언이 바로 여기에 뜹니다';
+  paintAlert({ level: 'idle', badge: '대기', state: idleText, advice: '' });
+}
+
 /* tongue body & hyoid: formants give height/front, while a pharyngeal
    squeeze or a pressed setting is the warning sign for a pressed tongue root.
    The three points the drawing uses: tip (F3), body arch (F1/F2) and the
@@ -4056,6 +4324,7 @@ function loopFrame(now) {
     updateHud();
     updateBadges();
     updateVoicePanels(ev);
+    updateLiveAlert(now);
     updateLiveLock();
     if (isLabOpen()) drawTrainer();
     $('glOpen').textContent = Math.round(oq * 100) + '%';
@@ -4185,6 +4454,8 @@ function attachEvents() {
   $('btnPlay').addEventListener('click', togglePlay);
   const micBtn = $('btnMic');
   if (micBtn) micBtn.addEventListener('click', () => { startMic(); });
+  const laBtn = $('laToggle');
+  if (laBtn) laBtn.addEventListener('click', () => setAlertOn(!AL.on));
   const calBtn = $('btnCal');
   if (calBtn) calBtn.addEventListener('click', startCalibration);
   const calReset = $('btnCalReset');
@@ -4894,6 +5165,7 @@ function buildLab() {
 /* ---------------- boot ---------------- */
 async function boot() {
   loadPrefs();
+  loadAlertPref();
   refreshVoice();
   buildControls();
   buildLab();
@@ -4905,6 +5177,7 @@ async function boot() {
   renderWarmLog();
   attachEvents();
   syncTransport();
+  setAlertOn(AL.on);
   requestAnimationFrame(loop);
   window.__VTL = {
     S,
@@ -4918,6 +5191,23 @@ async function boot() {
     setVoice: (key) => { if (VOICE_TYPES[key]) { S.voice = key; refreshVoice(); updateCalUI(); savePrefs(); } return voiceType().kr; },
     calibrate: startCalibration,
     eval: () => { const ev = evaluateVoice(); return JSON.parse(JSON.stringify(ev)); },
+    alert: () => {
+      const box = $('liveAlert'), adv = $('laAdvice');
+      return {
+        on: AL.on,
+        level: box ? box.dataset.level : null,
+        badge: $('laBadge') ? $('laBadge').textContent : '',
+        state: $('laState') ? $('laState').textContent : '',
+        metrics: $('laMetrics') ? $('laMetrics').textContent : '',
+        advice: adv ? adv.textContent : '',
+        adviceShown: adv ? !adv.hidden : false,
+        key: AL.cur ? AL.cur.key : null,
+        voiced: alertVoiceNow(),
+        hold: AL_HOLD_MS,
+        switchMs: AL_SWITCH_MS,
+      };
+    },
+    setAlert: (on) => { setAlertOn(on); return AL.on; },
     fit: (f1f2) => fitVowelEnvelope,
     loadWavBase64: async (b64, name) => {
       const bin = atob(b64);
