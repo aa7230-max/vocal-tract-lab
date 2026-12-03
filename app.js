@@ -3750,7 +3750,9 @@ function updateLiveAlert(nowMs) {
 
   if (voiced) {
     AL.lastVoicedAt = now;
-    AL.hz = AL.hz > 0 ? lerp(AL.hz, ev.f0, 0.22) : ev.f0;
+    /* 3반음 넘게 띄엄띄엄 바뀌면 바로 새 음으로, 잔떨림은 부드럽게 */
+    const jump = AL.hz > 0 ? Math.abs(1200 * Math.log2(ev.f0 / AL.hz)) : 999;
+    AL.hz = AL.hz > 0 && jump < 300 ? lerp(AL.hz, ev.f0, 0.22) : ev.f0;
     if (ev.tension) AL.tension = AL.tension == null ? ev.tension.score : lerp(AL.tension, ev.tension.score, 0.2);
 
     const cand = alertCandidate(ev, AL.tension);
