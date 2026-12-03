@@ -848,6 +848,15 @@ body {
 .res-metrics b { display: block; font-size: 11.5px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
 .res-metrics em { display: block; font-style: normal; font-size: 9px; color: var(--ink-3); }
 @media (max-width: 380px) { .res-metrics { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 560px) {
+  .readout-row.four { grid-template-columns: 1fr 1fr; }
+  .res-metrics { grid-template-columns: 1fr 1fr; }
+  .pg-ladder { height: 72px; }
+  .pg-zone { top: 22px; height: 30px; }
+  .pg-zone span { font-size: 8px; }
+  .pg-zone em { font-size: 9.5px; }
+  .res-metrics b { white-space: normal; line-height: 1.3; }
+}
 
 /* voice / calibration */
 .cal-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
