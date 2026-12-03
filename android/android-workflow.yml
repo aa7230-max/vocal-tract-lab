@@ -1,0 +1,61 @@
+name: Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - name: Copy APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk vocal-tract-lab.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vocal-tract-lab-apk
+          path: vocal-tract-lab.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          name: 성대·발성 랩 APK
+          body: |
+            성대·발성 랩 안드로이드 껍데기 앱입니다.
+            웹은 GitHub Pages에서 갱신되므로 이 APK는 한 번만 설치하면 됩니다.
+
+            설치: 아래 `vocal-tract-lab.apk` 를 내려받아 실행하세요.
+          files: vocal-tract-lab.apk
+          make_latest: true
+          overwrite_files: true

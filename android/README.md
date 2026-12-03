@@ -35,6 +35,9 @@ gradle assembleDebug          # 또는 Android Studio로 이 폴더를 열기
 GitHub Actions(`.github/workflows/android.yml`)에서도 같은 명령으로 빌드해
 `vocal-tract-lab.apk` 이름으로 Release에 올립니다.
 
+> 지금은 그 워크플로우가 저장소에 아직 올라가 있지 않습니다(피클 GitHub 앱에 `workflows` 권한이 없어 푸시 거절).
+> 워크플로우 원본은 이 폴더의 `android-workflow.yml` 에 있고, 올리는 방법은 `WORKFLOW_README.md` 에 정리했습니다.
+
 설치 링크(최신 APK):
 
 ```
