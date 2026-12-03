@@ -255,7 +255,7 @@ function refreshVoice() {
 const PREF_KEY = 'vtl.prefs.v2';
 function savePrefs() {
   try {
-    localStorage.setItem(PREF_KEY, JSON.stringify({ voice: S.voice, cal: S.cal.factor, locked: S.cal.locked }));
+    localStorage.setItem(PREF_KEY, JSON.stringify({ voice: S.voice, cal: S.cal.factor, locked: S.cal.locked, style: S.style }));
   } catch (e) { /* storage unavailable */ }
 }
 function loadPrefs() {
@@ -264,6 +264,7 @@ function loadPrefs() {
     if (!raw) return;
     const p = JSON.parse(raw);
     if (p && VOICE_TYPES[p.voice]) S.voice = p.voice;
+    if (p && (p.style === 'classical' || p.style === 'belting')) S.style = p.style;
     if (p && isFinite(p.cal)) { S.cal.factor = clamp(p.cal, 0.82, 1.22); S.cal.locked = !!p.locked; }
   } catch (e) { /* storage unavailable */ }
 }
@@ -1631,11 +1632,14 @@ function drawSagittal(g, W, H, st) {
   g.fillStyle = 'rgba(212,134,148,0.9)';
   g.fill();
 
-  /* ---------- tongue ---------- */
-  const p0 = [560, 458];
-  const p1 = [612, 458 - h * 62 - fr * 6];
-  const p2 = [686, 440 - h * 58 - fr * 24];
-  const p3 = [742, 430 - h * 44 - fr * 30 - jaw * 6];
+  /* ---------- tongue: three points (tip · body · root) ---------- */
+  const tpt = st.tongue || null;
+  const tipL = tpt && tpt.tip != null ? clamp(tpt.tip, 0, 1) : 0;
+  const rootD = tpt && tpt.root != null ? clamp(tpt.root, 0, 1) : 0;
+  const p0 = [560 - rootD * 12, 458 + rootD * 5];
+  const p1 = [612 - rootD * 8, 458 - h * 62 - fr * 6 + rootD * 3];
+  const p2 = [686, 440 - h * 58 - fr * 24 - tipL * 5];
+  const p3 = [742, 430 - h * 44 - fr * 30 - jaw * 6 - tipL * 16];
   g.beginPath();
   g.moveTo(X(p0[0]), Y(p0[1]));
   g.bezierCurveTo(X(p1[0]), Y(p1[1]), X(p2[0]), Y(p2[1]), X(p3[0]), Y(p3[1]));
@@ -1658,6 +1662,22 @@ function drawSagittal(g, W, H, st) {
   g.strokeStyle = 'rgba(255,228,224,0.4)';
   g.lineWidth = 1.8 * sc;
   g.stroke();
+
+  /* tracked points: 혀끝 · 혀등 · 설대 */
+  if (tpt) {
+    const mark = (mx, my, col) => {
+      g.beginPath();
+      g.arc(X(mx), Y(my), 3.4 * sc + 0.6, 0, TAU);
+      g.fillStyle = col;
+      g.fill();
+      g.strokeStyle = 'rgba(6,18,26,0.75)';
+      g.lineWidth = 1 * sc;
+      g.stroke();
+    };
+    mark(p3[0] - 4, p3[1] + 1, 'rgba(255,240,190,0.95)');
+    mark(p2[0], p2[1] + 2, 'rgba(255,206,140,0.85)');
+    mark(p0[0] + 8, p0[1] - 3, rootD > 0.55 ? 'rgba(251,191,36,0.95)' : 'rgba(94,234,212,0.9)');
+  }
 
   /* ---------- lips ---------- */
   const lipX = 802 + rd * 8;
@@ -2374,6 +2394,8 @@ const S = {
   mode: 'sim',
   sim: { vowel: 'a', midi: 57, register: 'M1', vib: true, vibRate: 5.5, vibDepth: 60, nasal: false, dur: 2.8 },
   voice: 'baritone',
+  style: 'classical',
+  ab: { A: null, B: null },
   cal: { factor: 1, locked: false, measured: null, at: 0 },
   samples: null,
   sr: 44100,
@@ -2778,9 +2800,12 @@ function micStatus(kind) {
 
 function micButton(on) {
   const btn = $('btnMic');
-  if (btn) btn.classList.toggle('is-live', !!on);
+  if (btn) {
+    btn.classList.toggle('is-live', !!on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
   const lab = $('btnMicLabel');
-  if (lab) lab.textContent = on ? '마이크 끄기' : '실시간 마이크';
+  if (lab) lab.textContent = on ? '분석 중지' : '실시간 분석 시작';
   const pb = $('btnPlay');
   if (pb) pb.disabled = false;
 }
@@ -2789,7 +2814,7 @@ function emptyLive() {
   return {
     live: true, frames: [], fps: 20, nFrames: 0, dur: 0.1, durFull: 0.1, trimmed: false,
     wavePeaks: new Float32Array(0), waveHop: 640, spec: null,
-    summary: { f0min: 0, f0max: 0, f0avg: 0, vib: null, f1: 0, f2: 0, f3: 0, vtl: 0, vowel: null, db: -60, voicedDur: 0, nVoiced: 0, h1h2: null, ring: null, vowelKey: null, vowelConf: 0, scale: 0 },
+    summary: { f0min: 0, f0max: 0, f0avg: 0, vib: null, f1: 0, f2: 0, f3: 0, vtl: 0, vowel: null, db: -60, voicedDur: 0, nVoiced: 0, h1h2: null, ring: null, bright: null, vowelKey: null, vowelConf: 0, scale: 0 },
   };
 }
 
@@ -2844,6 +2869,7 @@ function stopMic(opts) {
     micStatus('paused');
     setSourceChip('마이크 정지 · ' + fmtTime(L.now));
     refreshLiveAnalysis(true);
+    autoPhraseSummary();
   } else {
     micStatus(MIC_HINT);
     setSourceChip(S.mode === 'sim' ? '내장 데모' : S.sourceName);
@@ -3176,6 +3202,7 @@ function liveSummary() {
   const hs = recent.filter((f) => f.h1h2 != null).map((f) => f.h1h2);
   const rings = recent.filter((f) => f.ring != null && isFinite(f.ring)).map((f) => f.ring);
   const fitFrames = recent.filter((f) => f.voiced && f.vkey && f.vconf > 0.2);
+  const brs = recent.filter((f) => f.bright != null && isFinite(f.bright)).map((f) => f.bright);
   const counts = {};
   for (const f of fitFrames) counts[f.vkey] = (counts[f.vkey] || 0) + 1;
   let vkey = null;
@@ -3206,6 +3233,7 @@ function liveSummary() {
     vowelConf: fitFrames.length ? median(fitFrames.map((f) => f.vconf)) : 0,
     scale: fitFrames.length ? median(fitFrames.map((f) => f.vscale)) : 0,
     ring: rings.length >= 3 ? median(rings) : null,
+    bright: brs.length >= 3 ? median(brs) : null,
     db: levels.length ? 20 * Math.log10(median(levels)) : -60,
     voicedDur: voiced.length / fps,
     nVoiced: voiced.length,
@@ -3399,16 +3427,126 @@ function ringLabel(r) {
   return '약함';
 }
 
+/* ============================================================
+   Style mode · 목·몸 텐션 · 한 줄 코치
+   ============================================================ */
+const STYLE_KR = { classical: '성악·클래식', belting: '벨팅·뮤지컬' };
+function styleMode() { return S.style === 'belting' ? 'belting' : 'classical'; }
+function styleKr() { return STYLE_KR[styleMode()]; }
+
+function brightOf(recent, fr) {
+  const xs = (recent || []).filter((f) => f.bright != null && isFinite(f.bright) && f.f0 > 0).map((f) => f.bright);
+  if (fr && fr.bright != null && isFinite(fr.bright) && fr.f0 > 0) xs.push(fr.bright);
+  return xs.length ? median(xs) : null;
+}
+
+function bandLabel(b, style) {
+  if (b == null) return '—';
+  if (style === 'belting') return b > -12 ? '트웽 링 좋음' : b > -18 ? '보통' : '약함';
+  return b > -14 ? '울림 좋음' : b > -20 ? '보통' : '약함';
+}
+
+/* Acoustic vocal-fold / laryngeal effort. Only things a microphone can see:
+   H1−H2 closure, spectral brightness, pitch jitter, level shimmer and the
+   tongue-root retraction that usually rides with a squeezed pharynx.
+   0 = released, ~50 = balanced support, 100 = pressed throat. */
+function tensionOf(recent, ev) {
+  const v = (recent || []).filter((f) => f.f0 > 0 && f.conf > 0.4 && f.level > 0.003);
+  if (v.length < 5) return null;
+  const hs = v.filter((f) => f.h1h2 != null).map((f) => f.h1h2);
+  const h = hs.length >= 3 ? median(hs) : null;
+  const brs = v.filter((f) => f.bright != null && isFinite(f.bright)).map((f) => f.bright);
+  const br = brs.length >= 3 ? median(brs) : null;
+  const rs = v.filter((f) => f.ring != null && isFinite(f.ring)).map((f) => f.ring);
+  const ring = rs.length >= 3 ? median(rs) : null;
+  const levels = v.map((f) => f.level);
+  const mean = levels.reduce((s, x) => s + x, 0) / levels.length;
+  const cv = mean > 0 ? std(levels) / mean : 0;
+  const f0s = v.map((f) => f.f0);
+  const cents = f0s.map((f, i) => {
+    const a = f0s[Math.max(0, i - 1)], b = f0s[Math.min(f0s.length - 1, i + 1)];
+    return 1200 * Math.log2(f / ((a + b) / 2 || f));
+  });
+  const rough = median(cents.map((c) => Math.abs(c - median(cents))));
+  const backed = !!(ev && ev.tongue && ev.tongue.backed);
+  const style = styleMode();
+  const press = h == null ? 0 : clamp((-h) / (style === 'belting' ? 10 : 12), 0, 1);
+  const breathy = h == null ? 0 : clamp((h - 6) / 14, 0, 1);
+  const roughN = clamp((rough - 6) / 28, 0, 1);
+  const shimN = clamp((cv - 0.10) / 0.30, 0, 1);
+  const dullN = br == null ? 0 : clamp((-16 - br) / 16, 0, 1);
+  const squeal = style === 'belting' && h != null && h < -7 && (br == null || br < -16);
+  let score = 46 + 40 * press + 16 * roughN + 12 * shimN + (backed ? 14 : 0) + 8 * dullN - 26 * breathy + (squeal ? 8 : 0);
+  score = Math.round(clamp(score, 2, 98));
+  const label = score < 34 ? '이완·여유' : score < 60 ? '균형 지지' : score < 78 ? '살짝 조임' : '목 압박·과긴장';
+  return { score, label, h1h2: h, bright: br, ring, jitter: rough, shim: cv, backed, press, breathy, style };
+}
+
+/* one actionable line for the current frame */
+function coachLine(ev) {
+  const style = styleMode();
+  if (!ev || !(ev.f0 > 0)) {
+    return {
+      tone: 'idle',
+      text: S.live.active
+        ? '소리를 내면 바로 분석합니다 · [아]로 편하게 시작해 보세요'
+        : '실시간 분석을 켜고 소리를 내면 한 줄 코칭이 나옵니다',
+    };
+  }
+  const t = ev.tongue, add = ev.add, zone = ev.zone;
+  const weak = ev.weakBand;
+  const pressed = add.h1h2 != null && add.h1h2 < (style === 'belting' ? -7 : -5);
+  if (pressed && weak) {
+    return {
+      tone: 'warn',
+      text: style === 'belting'
+        ? '목으로 밀어 올리는 벨팅 주의 → 광대/입 공간 열고 하복부 탄성으로 받치기'
+        : '목에 소리가 붙들림 · 광대 위로 열고 설골을 놓아 주세요',
+    };
+  }
+  if (t && t.backed) {
+    return { tone: 'warn', text: '혀뿌리·설대가 뒤로 당겨짐 · 혀끝은 아래 치아 뒤, 설대는 넓게 깔기' };
+  }
+  if (add.add < 0.22) {
+    return { tone: 'soft', text: '성문이 덜 닫힘 · 바람을 줄이고 성대 접촉을 살짝 더 (숨은 지지로)' };
+  }
+  if (zone.code === 1 || zone.code === 2) {
+    const lim = style === 'classical' ? 3.4 : 4.6;
+    if (style === 'classical') {
+      if (ev.f1f0 > lim) {
+        return {
+          tone: 'soft',
+          text: zone.code === 2
+            ? '2차 빠사지오 · 모음을 [ɔ]로 둥글게 좁혀 F1을 내리기, 턱은 그대로'
+            : '1차 빠사지오 · 모음을 살짝 어둡게, 턱을 내리지 말고 공명을 위로',
+        };
+      }
+      return { tone: 'good', text: zone.code === 2 ? '2차 빠사지오 커버링 안정 · 광대 울림 유지' : '1차 빠사지오 커버링 안정 · 숨을 고르게' };
+    }
+    if (ev.f1f0 > lim) return { tone: 'soft', text: '벨팅 · 모음이 너무 열려 소리가 퍼짐 · 광대 쪽으로 모아 주세요' };
+    if (weak) return { tone: 'soft', text: '벨팅 · 트웽(2.5–4k) 링을 더 · 광대를 올리고 연구개는 높게' };
+    return { tone: 'good', text: '벨팅 · 흉성 성분 유지하며 광대 울림으로 받치고 있어요' };
+  }
+  if (zone.code >= 3) return { tone: 'soft', text: '2차 위 고음 · 지지와 커버링 유지, 턱 힘 빼기' };
+  if (style === 'belting' && weak) return { tone: 'soft', text: '저음 벨팅 · 말하듯 편하게, 광대 링 살짝 올리기' };
+  if (ev.tension && ev.tension.score > 78) return { tone: 'warn', text: '목 텐션 높음 · 어깨·턱을 놓고 숨을 먼저 내보낸 뒤 소리를 얹기' };
+  return { tone: 'good', text: '지지 안정 · 모음 형태 유지하며 호흡을 고르게' };
+}
+
 /* tongue body & hyoid: formants give height/front, while a pharyngeal
-   squeeze or a pressed setting is the warning sign for a pressed tongue root */
+   squeeze or a pressed setting is the warning sign for a pressed tongue root.
+   The three points the drawing uses: tip (F3), body arch (F1/F2) and the
+   root/hyoid that should float rather than be pulled down and back. */
 function tongueOf(fr, recent) {
   const k = tractScale();
   const f1hi = 780 * k, f1lo = 250 * k, f2lo = 800 * k, f2hi = 2400 * k;
   const uses = (recent && recent.length ? recent : (fr ? [fr] : [])).filter((f) => f.f1 > 120 && f.f2 > 120);
-  let height = null, front = null;
+  let height = null, front = null, f3 = null;
   if (uses.length) {
     height = median(uses.map((f) => clamp((f1hi - f.f1) / (f1hi - f1lo), 0, 1)));
     front = median(uses.map((f) => clamp((f.f2 - f2lo) / (f2hi - f2lo), 0, 1)));
+    const f3s = uses.filter((f) => f.f3 > 0).map((f) => f.f3);
+    if (f3s.length) f3 = median(f3s);
   }
   const seq = (recent || []).filter((f) => f.f2 > 120);
   let dF2 = 0, dF1 = 0;
@@ -3422,9 +3560,19 @@ function tongueOf(fr, recent) {
   }
   const add = fr ? adductionOf(fr, recent) : { add: 0.5 };
   const backed = (dF2 < -0.07 && dF1 < -0.03) || (fr && fr.f2 > 0 && fr.f2 < 950 * k && fr.f1 > 620 * k) || add.add > 0.76;
+
+  /* F3 sits high for a raised tip (i, e) and falls as the tip leaves the
+     alveolar ridge; F1/F2 set the body arch. The root floats unless the
+     pharynx is squeezed (backed) or the body is both low and back. */
+  const tip = f3 == null ? null : clamp((f3 - 2300 * k) / (950 * k), 0, 1);
+  const root = backed ? 0.85 : (height == null ? 0 : clamp(0.14 + 0.42 * (1 - front) * (1 - height), 0, 0.55));
+  const tipLabel = tip == null ? '—' : tip > 0.66 ? '높음 · 치조' : tip > 0.33 ? '중간' : '낮음';
+  const bodyLabel = height == null ? '—' : height > 0.66 ? '활 높음' : height > 0.33 ? '중간' : '낮음';
   return {
-    height, front, dF2, dF1,
-    backed,
+    height, front, f3, tip, root, backed,
+    tipLabel, bodyLabel,
+    rootLabel: backed ? '눌림 · 당김' : '떠 있음',
+    tipVal: tip, rootVal: root,
     msg: backed
       ? '혀·설대 아래/뒤로 눌림 주의 · 유연하게 띄우기'
       : '혀·설대 유연하게 떠 있음 · 광대 위 호흡 지탱',
@@ -3460,6 +3608,7 @@ function evaluateVoice() {
   const fr = frameAt(S.playhead);
   const recent = recentFrames(1.6);
   const v = voiceType();
+  const style = styleMode();
   const f0 = fr && fr.f0 > 0 ? fr.f0 : 0;
   const stretch = stretchOf(f0);
   const add = adductionOf(fr, recent);
@@ -3467,20 +3616,24 @@ function evaluateVoice() {
   const support = supportOf(recent);
   const tongue = tongueOf(fr, recent);
   const ring = ringOf(recent, fr);
+  const bright = brightOf(recent, fr);
+  const band = style === 'belting' ? bright : ring;
+  const bandHi = style === 'belting' ? -18 : -20;
+  const weakBand = band == null || band < bandHi;
   const f1 = fr && fr.f1 > 0 ? fr.f1 : 0;
   const f1f0 = f1 > 0 && f0 > 0 ? f1 / f0 : 0;
-  const pressed = add.add > 0.67 && add.h1h2 != null && add.h1h2 < -4;
-  const weakRing = ring == null || ring < -21;
+  const pressed = add.add > 0.67 && add.h1h2 != null && add.h1h2 < (style === 'belting' ? -7 : -4);
+  const tension = tensionOf(recent, { tongue, add, ring, bright });
 
   /* zygomatic ring vs a grabbed throat */
   let resonance, resonanceTone;
-  if (pressed && (weakRing || add.add > 0.8)) {
+  if (pressed && (weakBand || add.add > 0.84)) {
     resonance = '목에 붙들림 · 광대/입 열림 필요';
     resonanceTone = 'warn';
-  } else if (!weakRing && !pressed) {
-    resonance = '광대 위 공명 열림 (목 잡힘 없음)';
+  } else if (!weakBand && !pressed) {
+    resonance = style === 'belting' ? '광대·트웽 링 열림 (목 잡힘 없음)' : '광대 위 공명 열림 (목 잡힘 없음)';
     resonanceTone = 'good';
-  } else if (weakRing) {
+  } else if (weakBand) {
     resonance = '광대·입 열림 필요 (울림 약함)';
     resonanceTone = 'soft';
   } else {
@@ -3488,7 +3641,8 @@ function evaluateVoice() {
     resonanceTone = 'soft';
   }
 
-  /* passaggio coaching badge */
+  /* passaggio coaching badge — classical covering vs belting ring */
+  const coverLim = style === 'classical' ? 3.4 : 4.6;
   let badge, badgeTone = 'good';
   if (!(f0 > 0) || !fr || !(fr.f1 > 0)) {
     badge = '발성 대기 · 소리를 내면 분석합니다';
@@ -3496,33 +3650,44 @@ function evaluateVoice() {
   } else if (tongue.backed && (zone.code === 1 || zone.code === 2 || zone.code >= 3)) {
     badge = '혀 뒤로 당김 주의 · 설대 띄우기';
     badgeTone = 'warn';
-  } else if (add.add > 0.8 && add.h1h2 != null && add.h1h2 < -6) {
-    badge = '성대 과압·눌림 주의';
+  } else if (add.add > 0.82 && add.h1h2 != null && add.h1h2 < (style === 'belting' ? -8 : -6)) {
+    badge = style === 'belting' ? '벨팅 과압 주의 · 광대/입 열고 하복부 탄성' : '성대 과압·눌림 주의';
     badgeTone = 'warn';
   } else if (add.add < 0.2) {
     badge = '성문 열림(브레이크 주의)';
     badgeTone = 'warn';
   } else if (zone.code === 2) {
-    badge = f1f0 > 3.4 ? '2차 빠사지오 · 커버링 더 필요' : '2차 빠사지오 · 커버링 안정';
-    badgeTone = f1f0 > 3.4 ? 'soft' : 'good';
+    if (style === 'classical') {
+      badge = f1f0 > coverLim ? '2차 빠사지오 · 커버링 더 필요' : '2차 빠사지오 · 커버링 안정';
+      badgeTone = f1f0 > coverLim ? 'soft' : 'good';
+    } else {
+      badge = weakBand ? '2차 빠사지오 · 트웽 링 더 필요' : f1f0 > coverLim ? '벨팅 · 모음이 너무 열림' : '벨팅 · 링 유지 안정';
+      badgeTone = weakBand || f1f0 > coverLim ? 'soft' : 'good';
+    }
   } else if (zone.code === 1) {
-    badge = f1f0 > 3.4 ? '1차 빠사지오 · 모음 좁히기(커버링)' : '1차 빠사지오 · 커버링 안정';
-    badgeTone = f1f0 > 3.4 ? 'soft' : 'good';
+    if (style === 'classical') {
+      badge = f1f0 > coverLim ? '1차 빠사지오 · 모음 좁히기(커버링)' : '1차 빠사지오 · 커버링 안정';
+      badgeTone = f1f0 > coverLim ? 'soft' : 'good';
+    } else {
+      badge = weakBand ? '1차 빠사지오 · 광대 링 올리기' : f1f0 > coverLim ? '벨팅 · 모음 살짝 모으기' : '벨팅 · 흉성-믹스 유지 안정';
+      badgeTone = weakBand || f1f0 > coverLim ? 'soft' : 'good';
+    }
   } else if (zone.code === 3) {
     badge = '2차 위 고음 · 지지와 커버링 유지';
     badgeTone = 'soft';
   } else {
-    badge = '흉성 구간 · 모음·지지 유지';
+    badge = style === 'belting' ? '저음 벨팅 · 말하듯 편하게' : '흉성 구간 · 모음·지지 유지';
     badgeTone = 'soft';
   }
 
   return {
     f0, note: f0 > 0 ? noteLabel(f0) : '—', stretch,
     stretchLabel: stretchLabel(stretch),
-    add, zone, support, tongue, ring,
+    add, zone, support, tongue, ring, bright, band, weakBand, tension,
     ringLabel: ringLabel(ring),
+    bandLabel: bandLabel(band, style),
     resonance, resonanceTone,
-    f1, f1f0, badge, badgeTone,
+    f1, f1f0, badge, badgeTone, style,
     voice: v,
     active: S.live.active || S.mode === 'sim' || S.mode === 'file',
   };
@@ -3532,6 +3697,13 @@ function evaluateVoice() {
 function calStatus(text) {
   const el = $('calStatus');
   if (el) el.textContent = text;
+  const toast = $('calToast');
+  if (toast) {
+    toast.textContent = text;
+    toast.classList.toggle('warn', /먼저|적지|다시|충분/.test(text));
+    clearTimeout(calStatus.timer);
+    calStatus.timer = setTimeout(() => { if (toast.textContent === text) toast.textContent = ''; }, 6000);
+  }
 }
 
 function startCalibration() {
@@ -3578,6 +3750,8 @@ function updateCalUI() {
     b.classList.toggle('is-on', on);
     b.setAttribute('aria-pressed', on ? 'true' : 'false');
   }
+  const sel = $('voiceSelect');
+  if (sel) sel.value = S.voice;
 }
 
 /* ---------------- panel updates (성대·빠사지오·몸통) ---------------- */
@@ -3649,10 +3823,56 @@ function updateVoicePanels(ev) {
   /* 광대 공명 · 피열근 효율 */
   txt('resBadge', ev.resonance);
   setTone($('resBadge'), ev.resonanceTone);
-  txt('resRing', ev.ring == null ? '—' : (ev.ring >= 0 ? '+' : '') + ev.ring.toFixed(1) + ' dB');
-  txt('resRingLabel', ev.ringLabel);
+  txt('resRing', ev.band == null ? '—' : (ev.band >= 0 ? '+' : '') + ev.band.toFixed(1) + ' dB');
+  txt('resRingLabel', ev.bandLabel);
   txt('resH1H2', ev.add.h1h2 == null ? '—' : (ev.add.h1h2 >= 0 ? '+' : '') + ev.add.h1h2.toFixed(1) + ' dB');
-  txt('resState', ev.resonanceTone === 'good' ? '광대 위로 울림 · 목 힘 없음' : ev.resonanceTone === 'warn' ? '목에 소리가 붙들림' : '울림이 부족함');
+  txt('resState', ev.resonanceTone === 'good' ? (styleMode() === 'belting' ? '광대·트웽 링으로 받침' : '광대 울림 · 목 힘 없음') : ev.resonanceTone === 'warn' ? '목에 붙들림' : '울림 부족');
+
+  /* 혀끝 · 혀등 · 설대 (3점 혀 모양) */
+  txt('tongueTip', ev.tongue.tipLabel);
+  txt('tongueBody', ev.tongue.bodyLabel);
+  txt('tongueRoot', ev.tongue.rootLabel);
+  const tTip = $('tongueTipBadge'), tBody = $('tongueBodyBadge'), tRoot = $('tongueRootBadge');
+  if (tTip) { tTip.classList.toggle('good', ev.tongue.tip != null && ev.tongue.tip > 0.6); tTip.classList.toggle('warn', false); }
+  if (tBody) tBody.classList.toggle('good', ev.tongue.height != null && ev.tongue.height > 0.5);
+  if (tRoot) {
+    tRoot.classList.toggle('warn', !!ev.tongue.backed);
+    tRoot.classList.toggle('good', !ev.tongue.backed && ev.tongue.height != null);
+  }
+
+  /* 목·몸 텐션 */
+  const ten = ev.tension;
+  txt('tensionScore', ten ? String(ten.score) : '—');
+  txt('tensionLabel', ten ? ten.label : '소리를 내면 계산됩니다');
+  const needle = $('tensionNeedle');
+  if (needle) needle.style.left = (ten ? ten.score : 46) + '%';
+  txt('tensionH1H2', ten && ten.h1h2 != null ? (ten.h1h2 >= 0 ? '+' : '') + ten.h1h2.toFixed(1) + ' dB' : '—');
+  txt('tensionTilt', ten && ten.bright != null ? ten.bright.toFixed(1) + ' dB' : '—');
+  txt('tensionJitter', ten ? '±' + Math.round(ten.jitter) + '¢ · ' + Math.round(ten.shim * 100) + '%' : '—');
+  txt('tensionRootMetric', ev.tongue.height == null ? '—' : ev.tongue.backed ? '눌림·당김' : '떠 있음');
+  txt('tensionBadge', ten ? ten.label : '발성 대기');
+  setTone($('tensionBadge'), ten ? (ten.score < 34 ? 'soft' : ten.score < 60 ? 'good' : ten.score < 78 ? 'warn' : 'warn') : 'idle');
+  if (ten) {
+    const nd = $('tensionNote');
+    if (nd) nd.textContent = ten.score > 84
+      ? '목으로 밀어 올리는 신호 · 광대/입 공간을 열고 하복부 탄성으로 받치세요. 전신 정렬은 아래 가이드 참고.'
+      : ten.score >= 60
+        ? '조금 조이는 구간입니다 · 턱·혀 힘을 빼고 호흡 압력으로 받치세요. 전신 정렬은 아래 가이드 참고.'
+        : ten.score < 34
+          ? '이완은 좋지만 성문 접촉이 적습니다 · 공기를 조금 줄이고 성대 접촉을 살짝 더해 보세요.'
+          : '균형 지지 구간입니다 · 마이크는 성대·후두만 잽니다. 전신 정렬은 아래 가이드 참고.';
+  }
+
+  /* 발성 코치 한 줄 */
+  const c = coachLine(ev);
+  txt('coachLive', c.text);
+  const box = $('coachLiveBox');
+  if (box) {
+    box.classList.remove('warn', 'soft', 'idle', 'good');
+    box.classList.add(c.tone);
+  }
+  const ic = $('coachTone');
+  if (ic) ic.textContent = c.tone === 'warn' ? '▲' : c.tone === 'good' ? '◆' : '◇';
 
   /* 호흡 지지 · 정렬 */
   const sup = ev.support;
@@ -3759,6 +3979,7 @@ function loopFrame(now) {
   S.animT += dt;
 
   if (S.live.active) tickLive(now);
+  if (TR.playing) trTick();
   const an = S.analysis;
   if (an && S.playing) {
     S.playhead += dt * S.rate;
@@ -3822,7 +4043,7 @@ function loopFrame(now) {
   const shapeV = { ...VOWELS.a, ...S.shape };
   drawSagittal(scv.getContext('2d'), ssz.w, ssz.h, {
     t: S.animT, phase: S.gPhase, level,
-    vowel: shapeV, nasal: isSim && S.sim.nasal, open: open01, eval: ev,
+    vowel: shapeV, nasal: isSim && S.sim.nasal, open: open01, eval: ev, tongue: ev.tongue,
   });
 
   drawTimeline();
@@ -3835,6 +4056,8 @@ function loopFrame(now) {
     updateHud();
     updateBadges();
     updateVoicePanels(ev);
+    updateLiveLock();
+    if (isLabOpen()) drawTrainer();
     $('glOpen').textContent = Math.round(oq * 100) + '%';
     $('glHz').textContent = fmtHz(f0vis);
     $('glWave').textContent = open01 > 0.05 ? (level > 0.55 ? '강함' : '보통') : '접촉';
@@ -3892,8 +4115,35 @@ function buildControls() {
         updateCalUI();
         savePrefs();
         if (S.mode === 'sim') scheduleRegen(false);
+        updateTrUI();
       });
       vc.appendChild(b);
+    }
+  }
+
+  const vs = $('voiceSelect');
+  if (vs) {
+    vs.innerHTML = VOICE_ORDER.map((k) => '<option value="' + k + '">' + VOICE_TYPES[k].kr + '</option>').join('');
+    vs.value = S.voice;
+    vs.addEventListener('change', () => {
+      S.voice = vs.value;
+      refreshVoice();
+      updateCalUI();
+      savePrefs();
+      if (S.mode === 'sim') scheduleRegen(false);
+      updateTrUI();
+    });
+  }
+
+  const seg = $('styleSeg');
+  if (seg) {
+    for (const b of seg.querySelectorAll('button')) {
+      b.addEventListener('click', () => {
+        S.style = b.dataset.style === 'belting' ? 'belting' : 'classical';
+        savePrefs();
+        updateStyleUI();
+        updateTrUI();
+      });
     }
   }
 }
@@ -4009,13 +4259,650 @@ function attachEvents() {
   window.addEventListener('resize', () => { TL.cache = null; });
 }
 
+/* ============================================================
+   v3 — 내 목소리 반영 배지 · 프레이즈 코치 · A/B · 워밍업 로그
+   ============================================================ */
+function updateLiveLock() {
+  const L = S.live;
+  const el = $('liveLock');
+  if (!el) return;
+  const last = L.frames.length ? L.frames[L.frames.length - 1] : null;
+  const fresh = !!(L.active && last && (L.now - last.t) < 0.45);
+  const voiced = !!(fresh && last.f0 > 0 && last.conf > 0.4);
+  el.classList.toggle('live', voiced);
+  el.classList.toggle('armed', !!(L.active && !voiced));
+  el.classList.toggle('idle', !L.active);
+  if (voiced) {
+    const vk = last.vkey && VOWELS[last.vkey];
+    txt('liveLockText', '내 소리 반영 중');
+    txt('liveLockSub', noteLabel(last.f0) + ' · ' + Math.round(last.f0) + 'Hz'
+      + (vk ? ' · [' + vk.sym + '] ' + Math.round((last.vconf || 0) * 100) + '%' : ''));
+  } else if (L.active) {
+    txt('liveLockText', '듣는 중 · 대기');
+    txt('liveLockSub', '소리를 내면 즉시 반영');
+  } else {
+    txt('liveLockText', '대기 중');
+    txt('liveLockSub', '실시간 분석을 켜면 목소리를 따라갑니다');
+  }
+  const lf = fresh ? last : (L.frames.length ? L.frames[L.frames.length - 1] : null);
+  txt('lockFF', lf && lf.f1 > 150 ? 'F1 ' + Math.round(lf.f1) + ' · F2 ' + Math.round(lf.f2) : 'F1 — · F2 —');
+  const bar = $('lvlBar');
+  if (bar) {
+    const lv = lf ? clamp((20 * Math.log10(Math.max(1e-5, lf.level)) + 50) / 44, 0, 1) : 0;
+    bar.style.width = (lv * 100).toFixed(0) + '%';
+  }
+}
+
+function updateStyleUI() {
+  const style = styleMode();
+  const seg = $('styleSeg');
+  if (seg) {
+    for (const b of seg.querySelectorAll('button')) {
+      const on = b.dataset.style === style;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+  txt('coachStyleBadge', styleKr());
+  txt('resTitle', style === 'belting' ? '광대 공명 · 트웽 링' : '광대 공명 · 가수 포먼트');
+  txt('resRingLabel2', style === 'belting' ? '2.5–4kHz 트웽' : '2.5–3.5kHz');
+}
+
+/* ---------- 프레이즈 진단 (최근 5초) ---------- */
+function phraseReport(sec) {
+  const span = sec || 5;
+  const style = styleMode();
+  const v = voiceType();
+  let frames;
+  if (S.mode === 'live') {
+    const end = S.live.now;
+    frames = S.live.frames.filter((f) => f.t > end - span);
+  } else {
+    frames = recentFrames(span);
+  }
+  const voiced = frames.filter((f) => f.f0 > 0 && f.conf > 0.4);
+  if (voiced.length < 4) return null;
+  const f0s = voiced.map((f) => f.f0);
+  const f0min = Math.min(...f0s), f0max = Math.max(...f0s);
+  const f0avg = f0s.reduce((s, x) => s + x, 0) / f0s.length;
+  const hs = voiced.filter((f) => f.h1h2 != null).map((f) => f.h1h2);
+  const rs = voiced.filter((f) => f.ring != null && isFinite(f.ring)).map((f) => f.ring);
+  const brs = voiced.filter((f) => f.bright != null && isFinite(f.bright)).map((f) => f.bright);
+  const vfit = frames.filter((f) => f.voiced && f.vkey && f.vconf > 0.2);
+  const counts = {};
+  for (const f of vfit) counts[f.vkey] = (counts[f.vkey] || 0) + 1;
+  let vkey = null;
+  for (const k in counts) if (!vkey || counts[k] > counts[vkey]) vkey = k;
+  const share = vfit.length && vkey ? counts[vkey] / vfit.length : 0;
+  const conf = vfit.length ? median(vfit.map((f) => f.vconf)) : 0;
+  const lim = style === 'classical' ? 3.4 : 4.6;
+  let zTot = 0, zOk = 0, zHigh = 0;
+  for (const f of voiced) {
+    const z = zoneOf(f.f0);
+    if (z.code >= 1) { zTot++; if (f.f1 > 0 && f.f1 / f.f0 <= lim) zOk++; }
+    if (z.code >= 2) zHigh++;
+  }
+  const passRate = zTot >= 2 ? zOk / zTot : null;
+  const k = tractScale();
+  const backedN = voiced.filter((f) => f.f1 > 620 * k && f.f2 > 0 && f.f2 < 950 * k).length;
+  const backedShare = voiced.length ? backedN / voiced.length : 0;
+  const pressedShare = hs.length ? hs.filter((h) => h < -6).length / hs.length : 0;
+  const fps = frames.length > 1 ? (frames.length - 1) / Math.max(0.1, frames[frames.length - 1].t - frames[0].t) : 20;
+  const voicedDur = voiced.length / fps;
+  const tension = tensionOf(voiced, { tongue: tongueOf(null, voiced) });
+  const support = supportOf(voiced);
+  const h1h2 = hs.length ? median(hs) : null;
+  const ring = rs.length ? median(rs) : null;
+  const bright = brs.length ? median(brs) : null;
+
+  const tags = [
+    { text: '음역 ' + noteLabel(f0min) + '–' + noteLabel(f0max) },
+    { text: '모음 ' + (vkey ? '[' + VOWELS[vkey].sym + ']' : '—') + ' ' + Math.round(share * 100) + '%', hot: share > 0 && share < 0.65 },
+  ];
+  if (passRate != null) tags.push({ text: '빠사지오 ' + Math.round(passRate * 100) + '%', hot: passRate < 0.7 });
+  if (tension) tags.push({ text: '텐션 ' + tension.score, hot: tension.score > 72 });
+  if (support) tags.push({ text: '지지 ' + support.score, hot: support.score < 55 });
+
+  const pres = [];
+  if (passRate != null && passRate < 0.7 && zTot >= 3) {
+    pres.push(style === 'classical'
+      ? '<b>빠사지오 커버링</b> · 경계에서 F1이 f0를 따라 올라갑니다. 모음을 [ɔ]/[u] 쪽으로 조금 좁히고 턱을 내리지 마세요.'
+      : '<b>빠사지오 벨팅</b> · 경계에서 광대 링이 약해집니다. 광대를 올리고 모음은 [ɛ] 쪽으로 살짝 모아 하복부 탄성으로 받치세요.');
+  }
+  if (pressedShare > 0.3) {
+    pres.push('<b>목 텐션</b> · H1−H2가 낮은 구간이 ' + Math.round(pressedShare * 100) + '%. 누르지 말고 성문 접촉을 살짝 풀어 공기를 조금 더 흘려 보세요.');
+  }
+  if (backedShare > 0.3) {
+    pres.push('<b>혀뿌리</b> · 설대가 뒤로 당겨진 구간이 ' + Math.round(backedShare * 100) + '%. 혀끝을 아래 치아 뒤에 두고 설대를 넓게 펴세요.');
+  }
+  if (share > 0 && share < 0.65 && vfit.length >= 6) {
+    pres.push('<b>모음 유지</b> · 형태가 흔들립니다(가장 많은 모음 ' + Math.round(share * 100) + '%). 한 모음으로 3초 롱톤을 유지한 뒤 프레이즈를 다시 불러 보세요.');
+  }
+  if (support && support.score < 55) {
+    pres.push('<b>호흡 지지</b> · 음량이 ' + Math.round(support.cv * 100) + '% 흔들립니다. 프레이즈 전 갈비를 옆으로 열고 일정한 공기 압력으로.');
+  }
+  if (f0max > v.sec[1] * 1.05) {
+    pres.push('<b>고음</b> · 최고 ' + noteLabel(f0max) + '까지 올라갔습니다. 턱·목 힘을 빼고 반음씩 내려 같은 지지로 연습하세요.');
+  }
+  if (!pres.length) {
+    pres.push('<b>안정</b> · 이번 프레이즈는 지지와 공명이 고릅니다. 같은 모음으로 반음 위·아래를 이어 붙여 보세요.');
+  }
+  if (pres.length < 2) {
+    pres.push(style === 'belting'
+      ? '<b>다음 테이크</b> · 2.5–4kHz 트웽을 유지한 채 같은 프레이즈를 한 번 더.'
+      : '<b>다음 테이크</b> · 음량을 조금 줄이고 커버링을 유지한 채 같은 프레이즈를 한 번 더.');
+  }
+
+  return {
+    frames: frames.length, nVoiced: voiced.length, voicedDur, f0min, f0max, f0avg,
+    vowelSym: vkey ? VOWELS[vkey].sym : '—', vowelKey: vkey, vowelShare: share, vowelConf: conf,
+    ring, bright, h1h2, tension, support, passRate, hiCount: zHigh,
+    backedShare, pressedShare, tags, pres,
+  };
+}
+
+function renderPhrase(rep, auto) {
+  const out = $('phraseOut'), tags = $('phraseTags'), list = $('phraseList');
+  if (!out || !tags || !list) return;
+  out.hidden = false;
+  if (!rep) {
+    tags.innerHTML = '';
+    list.innerHTML = '<li class="ph-empty">최근 5초에 유성 구간이 부족합니다 · 소리를 내고 다시 눌러 주세요.</li>';
+    return;
+  }
+  tags.innerHTML = rep.tags.map((t) => '<span class="' + (t.hot ? 'hot' : '') + '">' + t.text + '</span>').join('');
+  const lead = auto ? '<li class="ph-empty">마이크를 끄며 최근 프레이즈를 자동 요약했습니다.</li>' : '';
+  list.innerHTML = lead + rep.pres.slice(0, 3).map((p) => '<li>' + p + '</li>').join('');
+}
+
+function autoPhraseSummary() {
+  const rep = phraseReport(5);
+  if (!rep || !rep.voicedDur || rep.voicedDur < 1.2) return;
+  renderPhrase(rep, true);
+}
+
+/* ---------- A/B 테이크 ---------- */
+function fmtDb(v) { return v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(1) + ' dB'; }
+
+function takeOf(sec) {
+  const rep = phraseReport(sec || 5);
+  if (!rep) return null;
+  const d = new Date();
+  return {
+    at: Date.now(),
+    time: d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes(),
+    f0avg: rep.f0avg, f0min: rep.f0min, f0max: rep.f0max,
+    vowelSym: rep.vowelSym, vowelConf: rep.vowelConf, vowelShare: rep.vowelShare,
+    ring: rep.ring, bright: rep.bright, h1h2: rep.h1h2,
+    tension: rep.tension ? rep.tension.score : null,
+    support: rep.support ? rep.support.score : null,
+    dur: rep.voicedDur,
+  };
+}
+
+function abRows(t) {
+  if (!t) return '<p class="ph-empty">아직 저장된 테이크가 없습니다.</p>';
+  const row = (l, v) => '<div class="ab-m"><span>' + l + '</span><b>' + v + '</b></div>';
+  return row('음역', noteLabel(t.f0min) + '–' + noteLabel(t.f0max))
+    + row('평균 음높이', noteLabel(t.f0avg) + ' · ' + Math.round(t.f0avg) + ' Hz')
+    + row('모음 명료도', t.vowelSym + ' · ' + Math.round((t.vowelConf || 0) * 100) + '%')
+    + row('광대 울림', fmtDb(t.ring))
+    + row('H1−H2', fmtDb(t.h1h2))
+    + row('텐션', t.tension == null ? '—' : t.tension + ' / 100')
+    + row('호흡 지지', t.support == null ? '—' : t.support + ' / 100');
+}
+
+function renderAB() {
+  const A = S.ab.A, B = S.ab.B;
+  const ea = $('abA'), eb = $('abB'), ed = $('abDelta');
+  if (ea) ea.innerHTML = abRows(A);
+  if (eb) eb.innerHTML = abRows(B);
+  if (!ed) return;
+  if (!A || !B) {
+    ed.innerHTML = '<span class="ph-empty">A와 B를 모두 저장하면 차이가 표시됩니다.</span>';
+    return;
+  }
+  const chips = [];
+  const push = (label, val, good) => chips.push('<span class="dchip ' + (good === true ? 'up' : good === false ? 'down' : '') + '"><i>' + label + '</i>' + val + '</span>');
+  if (A.ring != null && B.ring != null) { const d = B.ring - A.ring; push('울림', (d >= 0 ? '+' : '') + d.toFixed(1) + ' dB', d >= 0); }
+  if (A.tension != null && B.tension != null) { const d = B.tension - A.tension; push('텐션', (d >= 0 ? '+' : '') + d + '%', d <= 0); }
+  if (A.h1h2 != null && B.h1h2 != null) { const d = B.h1h2 - A.h1h2; push('H1−H2', (d >= 0 ? '+' : '') + d.toFixed(1) + ' dB', null); }
+  if (A.support != null && B.support != null) { const d = B.support - A.support; push('지지', (d >= 0 ? '+' : '') + d + '점', d >= 0); }
+  if (A.vowelConf != null && B.vowelConf != null) { const d = Math.round((B.vowelConf - A.vowelConf) * 100); push('모음 명료도', (d >= 0 ? '+' : '') + d + '%p', d >= 0); }
+  if (A.f0avg && B.f0avg) { const st = 12 * Math.log2(B.f0avg / A.f0avg); push('평균 음정', (st >= 0 ? '+' : '') + st.toFixed(1) + '반음', null); }
+  ed.innerHTML = '<span class="dlead">B − A</span>' + chips.join('');
+}
+
+function saveTake(slot) {
+  const msg = $('abMsg');
+  const t = takeOf(5);
+  if (!t) {
+    if (msg) { msg.textContent = '최근 5초에 소리가 부족합니다 · 실시간 분석을 켜고 다시 시도해 주세요'; msg.classList.add('warn'); }
+    return;
+  }
+  S.ab[slot] = t;
+  renderAB();
+  if (msg) { msg.textContent = '테이크 ' + slot + ' 저장 · ' + t.time + ' · ' + noteLabel(t.f0avg); msg.classList.remove('warn'); }
+}
+
+/* ---------- 데일리 워밍업 로그 ---------- */
+const WARM_KEY = 'vtl.warmupLogs.v1';
+function loadWarmLogs() {
+  try {
+    const raw = localStorage.getItem(WARM_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+function saveWarmLogs(list) {
+  try { localStorage.setItem(WARM_KEY, JSON.stringify(list.slice(-90))); } catch (e) { /* storage unavailable */ }
+}
+function warmMsg(text, bad) {
+  const el = $('warmMsg');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle('warn', !!bad);
+}
+function saveWarmup() {
+  const rep = phraseReport(5);
+  if (!rep) { warmMsg('먼저 5초 정도 소리를 내 주세요', true); return; }
+  const d = new Date();
+  const p2 = (n) => (n < 10 ? '0' : '') + n;
+  const key = d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+  const item = {
+    date: key, at: Date.now(), voice: S.voice, style: S.style,
+    stability: rep.support ? rep.support.score : null,
+    h1h2: rep.h1h2, ring: rep.ring, bright: rep.bright,
+    tension: rep.tension ? rep.tension.score : null,
+    f0avg: Math.round(rep.f0avg), vowel: rep.vowelSym,
+  };
+  const list = loadWarmLogs().filter((x) => x.date !== key);
+  list.push(item);
+  list.sort((a, b) => (a.date < b.date ? -1 : 1));
+  saveWarmLogs(list);
+  renderWarmLog(list);
+  warmMsg(key + ' 워밍업을 기록했습니다 · 지지 ' + (item.stability == null ? '—' : item.stability) + ' · 텐션 ' + (item.tension == null ? '—' : item.tension));
+}
+function warmCondition(x) {
+  if (x.stability == null) return '—';
+  if (x.stability >= 70 && (x.tension == null || x.tension < 70)) return '목 풀림';
+  if (x.stability >= 50) return '보통';
+  return '피로 신호';
+}
+function renderWarmLog(listArg) {
+  const list = listArg || loadWarmLogs();
+  const el = $('warmList');
+  if (el) {
+    el.innerHTML = list.length
+      ? list.slice(-7).reverse().map((x) => {
+        const cond = warmCondition(x);
+        return '<li><b>' + x.date.slice(5) + '</b><span>안정 ' + (x.stability == null ? '—' : x.stability)
+          + ' · 텐션 ' + (x.tension == null ? '—' : x.tension)
+          + ' · 링 ' + fmtDb(x.ring) + '</span><em class="' + (cond === '목 풀림' ? 'ok' : cond === '피로 신호' ? 'bad' : '') + '">' + cond + '</em></li>';
+      }).join('')
+      : '<li class="ph-empty">아직 기록이 없습니다 · 소리를 낸 뒤 오늘 워밍업을 저장해 보세요.</li>';
+  }
+  drawWarmChart(list.slice(-10));
+}
+function drawWarmChart(items) {
+  const cv = $('warmCanvas');
+  if (!cv) return;
+  const sz = fitCanvas(cv);
+  if (sz.w < 30 || sz.h < 24) return;
+  const g = cv.getContext('2d');
+  const { w, h } = sz;
+  g.clearRect(0, 0, w, h);
+  const padL = 20, padR = 6, padT = 6, padB = 12;
+  const W = w - padL - padR, H = h - padT - padB;
+  g.font = '8px "JetBrains Mono", monospace';
+  g.textBaseline = 'middle';
+  for (const v of [0, 50, 100]) {
+    const y = padT + (1 - v / 100) * H;
+    g.strokeStyle = 'rgba(127,147,164,0.22)';
+    g.beginPath(); g.moveTo(padL, y); g.lineTo(w - padR, y); g.stroke();
+    g.fillStyle = 'rgba(127,147,164,0.8)';
+    g.textAlign = 'right';
+    g.fillText(String(v), padL - 3, y);
+  }
+  if (!items.length) {
+    g.fillStyle = 'rgba(127,147,164,0.9)';
+    g.textAlign = 'center';
+    g.font = '10px Pretendard, system-ui, sans-serif';
+    g.fillText('기록이 쌓이면 추이를 그립니다', padL + W / 2, padT + H / 2);
+    return;
+  }
+  const xOf = (i) => padL + (items.length === 1 ? W / 2 : (i / (items.length - 1)) * W);
+  const yOf = (v) => padT + (1 - clamp(v, 0, 100) / 100) * H;
+  const series = (key, color) => {
+    const pts = items.map((x, i) => (x[key] == null ? null : [xOf(i), yOf(x[key])]));
+    g.strokeStyle = color;
+    g.lineWidth = 1.6;
+    g.beginPath();
+    let pen = false;
+    for (const p of pts) {
+      if (!p) { pen = false; continue; }
+      if (!pen) { g.moveTo(p[0], p[1]); pen = true; } else g.lineTo(p[0], p[1]);
+    }
+    g.stroke();
+    g.fillStyle = color;
+    for (const p of pts) if (p) { g.beginPath(); g.arc(p[0], p[1], 2.1, 0, TAU); g.fill(); }
+  };
+  series('stability', '#0e9384');
+  series('tension', '#cf4a76');
+  g.fillStyle = 'rgba(127,147,164,0.85)';
+  if (items.length === 1) {
+    g.textAlign = 'center';
+    g.fillText(items[0].date.slice(5), padL + W / 2, h - 5);
+  } else {
+    g.textAlign = 'left';
+    g.fillText(items[0].date.slice(5), padL, h - 5);
+    g.textAlign = 'right';
+    g.fillText(items[items.length - 1].date.slice(5), w - padR, h - 5);
+  }
+}
+
+/* ============================================================
+   아르페지오 · 빠사지오 타겟 트레이너
+   ============================================================ */
+const TR = {
+  playing: false, pattern: 'arp1358', tempo: 84, shift: 0,
+  seq: [], notes: [], dur: 0.714, total: 0, t0audio: 0, elapsed: 0, idx: -1,
+  nodes: [], master: null, baseLive: 0, noteIdx: -1, noteCents: [], scores: [],
+};
+const TR_PATTERNS = {
+  arp1358: { label: '1-3-5-8 아르페지오', steps: [0, 4, 7, 12, 7, 4], repeat: 2 },
+  arp135: { label: '1-3-5 아르페지오', steps: [0, 4, 7, 4, 0], repeat: 2 },
+  scale5: { label: '5음 스케일 (도레미솔라)', steps: [0, 2, 4, 7, 9, 7, 4, 2], repeat: 1 },
+};
+function trBaseMidi() {
+  return Math.round(freqToMidi(voiceType().primo[0])) - 4 + TR.shift;
+}
+function trSeq() {
+  const pat = TR_PATTERNS[TR.pattern] || TR_PATTERNS.arp1358;
+  const base = trBaseMidi();
+  const out = [];
+  for (let r = 0; r < pat.repeat; r++) for (const st of pat.steps) out.push(base + st);
+  return out;
+}
+function trPlay() {
+  const ctx = ensureCtx();
+  if (!ctx) return;
+  trStop(true);
+  const notes = trSeq();
+  const dur = 60 / TR.tempo;
+  const t0 = ctx.currentTime + 0.35;
+  const master = ctx.createGain();
+  master.gain.value = 0.9;
+  master.connect(ctx.destination);
+  for (let i = 0; i < notes.length; i++) {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = midiToFreq(notes[i]);
+    const a = t0 + i * dur;
+    const b = a + dur * 0.9;
+    g.gain.setValueAtTime(0.0001, a);
+    g.gain.exponentialRampToValueAtTime(0.16, a + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.0001, b);
+    osc.connect(g);
+    g.connect(master);
+    osc.start(a);
+    osc.stop(b + 0.03);
+    TR.nodes.push(osc, g);
+  }
+  TR.master = master;
+  TR.notes = notes;
+  TR.seq = notes.map((m, i) => ({ midi: m, t: i * dur, dur }));
+  TR.dur = dur;
+  TR.total = notes.length * dur;
+  TR.t0audio = t0;
+  TR.baseLive = S.live.active ? S.live.now : 0;
+  TR.playing = true;
+  TR.elapsed = 0;
+  TR.noteIdx = -1;
+  TR.noteCents = [];
+  TR.scores = [];
+  TR.idx = -1;
+  const b = $('trPlay');
+  if (b) { b.classList.add('is-on'); b.textContent = '■ 정지'; }
+  txt('trHint', '기준음을 들으며 같은 음을 따라 불러 보세요 · 마이크를 켜면 내 음정이 겹쳐 그려집니다');
+  drawTrainer();
+}
+function trStop(silent) {
+  if (TR.master) { try { TR.master.disconnect(); } catch (e) { /* ignore */ } TR.master = null; }
+  for (const n of TR.nodes) {
+    try { if (n.stop) n.stop(); } catch (e) { /* ignore */ }
+    try { n.disconnect(); } catch (e) { /* ignore */ }
+  }
+  TR.nodes = [];
+  TR.playing = false;
+  const b = $('trPlay');
+  if (b) { b.classList.remove('is-on'); b.textContent = '▶ 연주'; }
+  if (!silent) drawTrainer();
+}
+function finalizeTrNote() {
+  if (TR.noteCents.length < 2) return;
+  TR.scores.push(median(TR.noteCents.map((c) => Math.abs(c))));
+}
+function trTick() {
+  if (!TR.playing || !actx) return;
+  TR.elapsed = actx.currentTime - TR.t0audio;
+  if (TR.elapsed > TR.total + 0.3) { trFinish(); return; }
+  const idx = clamp(Math.floor(TR.elapsed / TR.dur), 0, TR.seq.length - 1);
+  if (idx !== TR.noteIdx) {
+    if (TR.noteIdx >= 0) finalizeTrNote();
+    TR.noteIdx = idx;
+    TR.noteCents = [];
+  }
+  TR.idx = idx;
+  const nm = TR.seq[idx].midi;
+  txt('trTargetNote', noteLabel(midiToFreq(nm)));
+  const z = zoneOf(midiToFreq(nm));
+  txt('trZone', z.code >= 2 ? '2차 빠사지오' : z.code >= 1 ? '1차 빠사지오' : z.code >= 3 ? '고음' : '아래 구간');
+  const L = S.live;
+  const lf = L.frames.length ? L.frames[L.frames.length - 1] : null;
+  if (lf && lf.f0 > 0 && (L.now - lf.t) < 0.3) {
+    const cents = 1200 * Math.log2(lf.f0 / midiToFreq(nm));
+    if (Math.abs(cents) < 200) TR.noteCents.push(cents);
+    txt('trLiveNote', noteLabel(lf.f0) + ' · ' + Math.round(cents) + '¢');
+  } else {
+    txt('trLiveNote', '—');
+  }
+  if (TR.noteCents.length >= 2) {
+    const m = median(TR.noteCents);
+    txt('trScore', Math.round(clamp(100 - Math.abs(m) * 1.1, 0, 100)) + '%');
+  }
+  drawTrainer();
+}
+function trFinish() {
+  finalizeTrNote();
+  const avg = TR.scores.length ? TR.scores.reduce((s, x) => s + x, 0) / TR.scores.length : null;
+  trStop(true);
+  txt('trScore', avg == null ? '—' : Math.round(clamp(100 - avg * 1.1, 0, 100)) + '%');
+  txt('trHint', avg == null
+    ? '연주를 마쳤습니다 · 마이크를 켜면 내 음정이 목표선에 겹쳐 그려집니다'
+    : '이번 아르페지오 평균 오차 ' + Math.round(avg) + '¢ · ' + (avg < 20 ? '아주 정확합니다' : avg < 40 ? '좋습니다, 반음 천천히' : '한 단계 느린 템포로 다시'));
+  drawTrainer();
+}
+function updateTrUI() {
+  const notes = trSeq();
+  const lo = noteLabel(midiToFreq(Math.min(...notes)));
+  const hi = noteLabel(midiToFreq(Math.max(...notes)));
+  txt('trKey', noteLabel(midiToFreq(trBaseMidi())));
+  txt('trRange', lo + ' – ' + hi);
+  drawTrainer();
+}
+function drawTrainer() {
+  const cv = $('trainerCanvas');
+  if (!cv) return;
+  const sz = fitCanvas(cv);
+  if (sz.w < 60 || sz.h < 30) return;
+  const g = cv.getContext('2d');
+  const { w, h } = sz;
+  const seq = TR.seq.length ? TR.seq : trSeq().map((m, i) => ({ midi: m, t: i * (60 / TR.tempo), dur: 60 / TR.tempo }));
+  const dur = 60 / TR.tempo;
+  const total = seq.length * dur;
+  const midis = seq.map((n) => n.midi);
+  const lo = Math.min(...midis) - 2, hi = Math.max(...midis) + 3;
+  const padL = 24, padR = 8, padT = 8, padB = 13;
+  const W = w - padL - padR, H = h - padT - padB;
+  const xOf = (t) => padL + (t / Math.max(0.1, total)) * W;
+  const yOf = (m) => padT + (1 - (m - lo) / Math.max(1, hi - lo)) * H;
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(6,17,26,0.92)';
+  g.fillRect(0, 0, w, h);
+  g.font = '8px "JetBrains Mono", monospace';
+  g.textBaseline = 'middle';
+  for (let m = Math.ceil(lo); m <= hi; m++) {
+    if (((m % 12) + 12) % 12 !== 0) continue;
+    const y = yOf(m);
+    g.strokeStyle = 'rgba(255,255,255,0.08)';
+    g.beginPath(); g.moveTo(padL, y); g.lineTo(w - padR, y); g.stroke();
+    g.fillStyle = 'rgba(200,225,235,0.45)';
+    g.textAlign = 'right';
+    g.fillText('C' + (Math.floor(m / 12) - 1), padL - 4, y);
+  }
+  const v = voiceType();
+  const band = (hz1, hz2, col) => {
+    const m1 = freqToMidi(hz1), m2 = freqToMidi(hz2);
+    if (m2 < lo || m1 > hi) return;
+    const y1 = yOf(clamp(m2, lo, hi)), y2 = yOf(clamp(m1, lo, hi));
+    g.fillStyle = col;
+    g.fillRect(padL, y1, W, Math.max(2, y2 - y1));
+  };
+  band(v.primo[0], v.primo[1], 'rgba(45,212,191,0.12)');
+  band(v.sec[0], v.sec[1], 'rgba(251,113,133,0.12)');
+  for (const n of seq) {
+    const x1 = xOf(n.t), x2 = xOf(n.t + dur * 0.94);
+    const z = zoneOf(midiToFreq(n.midi));
+    g.fillStyle = z.code >= 2 ? 'rgba(251,113,133,0.95)' : z.code >= 1 ? 'rgba(251,191,36,0.95)' : 'rgba(94,234,212,0.9)';
+    g.fillRect(x1 + 1, yOf(n.midi) - 2, Math.max(2, x2 - x1 - 2), 4);
+  }
+  if (TR.playing && S.live.frames.length) {
+    const base = TR.baseLive;
+    g.beginPath();
+    let pen = false;
+    for (const f of S.live.frames) {
+      const t = f.t - base;
+      if (t < 0 || t > total) { pen = false; continue; }
+      if (!(f.f0 > 0)) { pen = false; continue; }
+      const x = padL + (t / total) * W;
+      const y = yOf(clamp(freqToMidi(f.f0), lo, hi));
+      if (!pen) { g.moveTo(x, y); pen = true; } else g.lineTo(x, y);
+    }
+    g.strokeStyle = 'rgba(255,255,255,0.92)';
+    g.lineWidth = 1.6;
+    g.stroke();
+    const x = clamp(xOf(TR.elapsed), padL, w - padR);
+    g.strokeStyle = 'rgba(255,120,150,0.9)';
+    g.lineWidth = 1.2;
+    g.beginPath(); g.moveTo(x, padT); g.lineTo(x, h - padB); g.stroke();
+  }
+  g.fillStyle = 'rgba(190,225,235,0.6)';
+  g.font = '9px Pretendard, system-ui, sans-serif';
+  g.textAlign = 'left';
+  g.fillText(noteLabel(midiToFreq(Math.min(...midis))), padL + 2, h - 6);
+  g.textAlign = 'right';
+  g.fillText(noteLabel(midiToFreq(Math.max(...midis))), w - padR, h - 6);
+}
+function isLabOpen() {
+  const el = $('lab');
+  return !!(el && el.open);
+}
+
+function buildLab() {
+  const pat = $('trPattern');
+  if (pat) {
+    pat.innerHTML = Object.keys(TR_PATTERNS).map((k) => '<option value="' + k + '">' + TR_PATTERNS[k].label + '</option>').join('');
+    pat.value = TR.pattern;
+    pat.addEventListener('change', () => { TR.pattern = pat.value; trStop(true); TR.seq = []; updateTrUI(); });
+  }
+  const tem = $('trTempo');
+  if (tem) {
+    tem.innerHTML = [60, 72, 84, 96, 120].map((b) => '<option value="' + b + '"' + (b === TR.tempo ? ' selected' : '') + '>♩=' + b + '</option>').join('');
+    tem.addEventListener('change', () => { TR.tempo = parseInt(tem.value, 10); trStop(true); TR.seq = []; updateTrUI(); });
+  }
+  const down = $('trDown'), up = $('trUp');
+  if (down) down.addEventListener('click', () => { TR.shift = clamp(TR.shift - 1, -12, 12); trStop(true); TR.seq = []; updateTrUI(); });
+  if (up) up.addEventListener('click', () => { TR.shift = clamp(TR.shift + 1, -12, 12); trStop(true); TR.seq = []; updateTrUI(); });
+  const play = $('trPlay');
+  if (play) play.addEventListener('click', () => { if (TR.playing) trStop(); else trPlay(); });
+
+  const tabs = [
+    ['labTabTrainer', 'labTrainer'],
+    ['labTabAB', 'labAB'],
+    ['labTabLog', 'labLog'],
+  ];
+  for (const [btnId, panelId] of tabs) {
+    const b = $(btnId);
+    if (!b) continue;
+    b.addEventListener('click', () => {
+      for (const [bi, pi] of tabs) {
+        const bb = $(bi), pp = $(pi);
+        if (bb) { const on = bi === btnId; bb.classList.toggle('is-on', on); bb.setAttribute('aria-selected', on ? 'true' : 'false'); }
+        if (pp) pp.hidden = pi !== panelId;
+      }
+      if (panelId === 'labTrainer') drawTrainer();
+      if (panelId === 'labLog') drawWarmChart(loadWarmLogs().slice(-10));
+    });
+  }
+
+  const bp = $('btnPhrase');
+  if (bp) bp.addEventListener('click', () => renderPhrase(phraseReport(5), false));
+
+  const toolTabs = [
+    ['tabBtnSim', 'tabSim'],
+    ['tabBtnFile', 'tabFile'],
+    ['tabBtnVoice', 'tabVoice'],
+  ];
+  for (const [btnId, panelId] of toolTabs) {
+    const b = $(btnId);
+    if (!b) continue;
+    b.addEventListener('click', () => {
+      for (const [bi, pi] of toolTabs) {
+        const bb = $(bi), pp = $(pi);
+        if (bb) { const on = bi === btnId; bb.classList.toggle('is-on', on); bb.setAttribute('aria-selected', on ? 'true' : 'false'); }
+        if (pp) pp.hidden = pi !== panelId;
+      }
+      TL.cache = null;
+    });
+  }
+  const sa = $('abSaveA'), sb = $('abSaveB');
+  if (sa) sa.addEventListener('click', () => saveTake('A'));
+  if (sb) sb.addEventListener('click', () => saveTake('B'));
+  const ws = $('warmSave');
+  if (ws) ws.addEventListener('click', saveWarmup);
+  const wc = $('warmClear');
+  if (wc) wc.addEventListener('click', () => {
+    saveWarmLogs([]);
+    renderWarmLog([]);
+    warmMsg('워밍업 기록을 지웠습니다');
+  });
+  const lab = $('lab');
+  if (lab) lab.addEventListener('toggle', () => { if (lab.open) { drawTrainer(); drawWarmChart(loadWarmLogs().slice(-10)); } });
+  const tools = $('tools');
+  const bt = $('btnTools');
+  if (bt && tools) {
+    bt.addEventListener('click', () => {
+      tools.open = !tools.open;
+      bt.setAttribute('aria-expanded', tools.open ? 'true' : 'false');
+      if (tools.open) tools.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
+}
+
 /* ---------------- boot ---------------- */
 async function boot() {
   loadPrefs();
   refreshVoice();
   buildControls();
+  buildLab();
   updateSimControls();
   updateCalUI();
+  updateStyleUI();
+  updateTrUI();
+  renderAB();
+  renderWarmLog();
   attachEvents();
   syncTransport();
   requestAnimationFrame(loop);
@@ -4079,6 +4966,22 @@ async function boot() {
     },
     startMic,
     stopMic,
+    setStyle: (s) => { S.style = s === 'belting' ? 'belting' : 'classical'; savePrefs(); updateStyleUI(); updateTrUI(); return styleKr(); },
+    phrase: () => { const r = phraseReport(5); return r ? JSON.parse(JSON.stringify(r)) : null; },
+    renderPhrase: () => { renderPhrase(phraseReport(5), false); return true; },
+    coach: () => { const ev = evaluateVoice(); return coachLine(ev); },
+    tension: () => { const ev = evaluateVoice(); return ev.tension ? JSON.parse(JSON.stringify(ev.tension)) : null; },
+    tongue: () => { const ev = evaluateVoice(); return JSON.parse(JSON.stringify(ev.tongue)); },
+    saveTake: (slot) => { saveTake(slot || 'A'); return S.ab[slot || 'A']; },
+    abState: () => JSON.parse(JSON.stringify(S.ab)),
+    saveWarmup: () => { saveWarmup(); return loadWarmLogs(); },
+    warmLogs: () => loadWarmLogs(),
+    trainer: {
+      state: () => ({ playing: TR.playing, pattern: TR.pattern, tempo: TR.tempo, shift: TR.shift, base: trBaseMidi(), seq: trSeq(), elapsed: TR.elapsed }),
+      play: () => trPlay(),
+      stop: () => trStop(),
+      set: (patch) => { Object.assign(TR, patch || {}); TR.seq = []; updateTrUI(); return TR; },
+    },
     registerTable: async () => {
       const out = [];
       const keep = { ...S.sim };
