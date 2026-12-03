@@ -70,6 +70,204 @@ const REGISTERS = {
 };
 const REG_KR = { M1: '흉성 M1', M2: '두성 M2', F: '가성' };
 
+/* ---------------- voice types (성종) ----------------
+   The vowel formants above are adult-male reference values. A singer's own
+   tract length (and the vowel they actually make) is estimated from the
+   spectral envelope, so the vowel targets are scaled to the voice type and to
+   the individual by one factor. The passaggio bands are the register-change
+   zones used for that voice; they are practice guides, not fixed rules. */
+const VOICE_TYPES = {
+  baritone: {
+    key: 'baritone', kr: '바리톤', sex: '남성', tract: 1.00, f0Lo: 98, f0Hi: 350,
+    primo: [220, 247], sec: [294, 330], primoC: 233, secC: 311,
+    primoLabel: 'Bb3', secLabel: 'Eb4',
+    hint: '1차 Bb3 부근에서 모음을 [ɔ] 쪽으로 살짝 어둡게, 2차 Eb4에서 더 좁혀 커버링합니다.',
+  },
+  tenor: {
+    key: 'tenor', kr: '테너', sex: '남성', tract: 0.95, f0Lo: 130, f0Hi: 520,
+    primo: [262, 294], sec: [349, 392], primoC: 277, secC: 370,
+    primoLabel: 'C#4', secLabel: 'F#4',
+    hint: '1차 C#4–D4에서 모음을 살짝 좁히고, 2차 F#4–G4에서 성문 과압 없이 커버링합니다.',
+  },
+  bass: {
+    key: 'bass', kr: '베이스', sex: '남성', tract: 1.07, f0Lo: 82, f0Hi: 262,
+    primo: [165, 196], sec: [220, 247], primoC: 175, secC: 233,
+    primoLabel: 'F3', secLabel: 'Bb3',
+    hint: '1차 F3–G3, 2차 A3–B3에서 공명을 아래로 유지하며 모음을 좁힙니다.',
+  },
+  mezzo: {
+    key: 'mezzo', kr: '메조소프라노', sex: '여성', tract: 1.12, f0Lo: 175, f0Hi: 700,
+    primo: [392, 440], sec: [523, 587], primoC: 415, secC: 554,
+    primoLabel: 'G4–A4', secLabel: 'C5–D5',
+    hint: '1차 G4–A4, 2차 C5–D5에서 모음을 둥글게 유지하며 성문을 가볍게 유지합니다.',
+  },
+  soprano: {
+    key: 'soprano', kr: '소프라노', sex: '여성', tract: 1.18, f0Lo: 220, f0Hi: 1046,
+    primo: [466, 523], sec: [622, 698], primoC: 494, secC: 659,
+    primoLabel: 'B4–C5', secLabel: 'Eb5–F5',
+    hint: '1차 B4–C5, 2차 Eb5–F5에서 모음을 수정(aggiustamento)해 공명을 위로 옮깁니다.',
+  },
+};
+const VOICE_ORDER = ['baritone', 'tenor', 'bass', 'mezzo', 'soprano'];
+const VOWEL_KEYS = ['a', 'e', 'i', 'o', 'u'];
+
+/* envelope grid for the vowel fit */
+const ENV_FREQS = [];
+for (let f = 200; f <= 3600; f += 20) ENV_FREQS.push(f);
+const ENV_N = ENV_FREQS.length;
+const ENV_W = new Float32Array(ENV_N);
+let ENV_WSUM = 0;
+for (let i = 0; i < ENV_N; i++) {
+  ENV_W[i] = ENV_FREQS[i] < 1000 ? 1.7 : 1.0;
+  ENV_WSUM += ENV_W[i];
+}
+
+function formantEnvelopeDB(formants, scale, out) {
+  for (let i = 0; i < ENV_N; i++) {
+    const f = ENV_FREQS[i];
+    let g = 0;
+    for (let k = 0; k < 5; k++) {
+      const fc = formants[k] * scale;
+      const bw = BWS[k] * scale;
+      const r = f / fc;
+      const den = Math.sqrt((1 - r * r) * (1 - r * r) + (r * bw / fc) * (r * bw / fc));
+      g += FAMP[k] / Math.max(den, 1e-3);
+    }
+    out[i] = 20 * Math.log10(g + 1e-9);
+  }
+  return out;
+}
+
+function envNormalize(src, out) {
+  let m = 0;
+  for (let i = 0; i < ENV_N; i++) m += src[i] * ENV_W[i];
+  m /= ENV_WSUM;
+  let s = 0;
+  for (let i = 0; i < ENV_N; i++) {
+    const d = src[i] - m;
+    s += d * d * ENV_W[i];
+  }
+  s = Math.sqrt(s / ENV_WSUM) || 1e-6;
+  for (let i = 0; i < ENV_N; i++) out[i] = (src[i] - m) / s;
+  return out;
+}
+
+/* reference envelope per vowel per frequency scale (cached once) */
+const ENV_SCALES = [];
+for (let s = 0.72; s <= 1.4201; s += 0.02) ENV_SCALES.push(Math.round(s * 100) / 100);
+const ENV_REF = {};
+(() => {
+  const raw = new Float32Array(ENV_N);
+  for (const key of VOWEL_KEYS) {
+    ENV_REF[key] = ENV_SCALES.map((s) => {
+      const y = new Float32Array(ENV_N);
+      formantEnvelopeDB(VOWELS[key].f, s, raw);
+      envNormalize(raw, y);
+      return y;
+    });
+  }
+})();
+
+/* Fit the measured LPC envelope to the five reference vowel shapes, letting the
+   whole formant set slide in frequency (scale) so a singer's own tract length
+   and vowel modification are absorbed instead of being read as a wrong vowel.
+   Returns softly blended formants (continuous, stable) and a confidence. */
+const FIT_ENV = new Float32Array(ENV_N);
+const FIT_TMP = new Float32Array(ENV_N);
+function fitVowelEnvelope(envDb, priorCenter, priorLambda) {
+  envNormalize(envDb, FIT_ENV);
+  let bestErr = 1e9, secondVowelErr = 1e9;
+  let bestKey = 'a', bestScale = 1, bestRaw = 1;
+  const vowelMin = {};
+  const cands = [];
+  for (const key of VOWEL_KEYS) {
+    let vMin = 1e9;
+    for (let i = 0; i < ENV_SCALES.length; i++) {
+      const s = ENV_SCALES[i];
+      const ref = ENV_REF[key][i];
+      let e = 0;
+      for (let j = 0; j < ENV_N; j++) {
+        const d = FIT_ENV[j] - ref[j];
+        e += d * d * ENV_W[j];
+      }
+      e = Math.sqrt(e / ENV_WSUM);
+      const pen = priorLambda ? priorLambda * Math.abs(Math.log2(s / priorCenter)) : 0;
+      const score = e + pen;
+      if (score < vMin) vMin = score;
+      if (score < bestErr) { bestErr = score; bestKey = key; bestScale = s; bestRaw = e; }
+      cands.push({ key, s, e: score });
+    }
+    vowelMin[key] = vMin;
+  }
+  for (const key of VOWEL_KEYS) {
+    if (key === bestKey) continue;
+    if (vowelMin[key] < secondVowelErr) secondVowelErr = vowelMin[key];
+  }
+  /* soft blend of the candidates that are nearly as good as the best, so the
+     display moves continuously with the fitted tract scale instead of snapping */
+  const cutoff = bestErr + 0.06;
+  let wsum = 0, f1 = 0, f2 = 0, f3 = 0, scale = 0;
+  for (const c of cands) {
+    if (c.e > cutoff) continue;
+    const w = Math.exp(-Math.pow((c.e - bestErr) / 0.035, 2));
+    const v = VOWELS[c.key].f;
+    wsum += w;
+    f1 += v[0] * c.s * w;
+    f2 += v[1] * c.s * w;
+    f3 += v[2] * c.s * w;
+    scale += c.s * w;
+  }
+  if (!wsum) return null;
+  const margin = secondVowelErr - bestErr;
+  const conf = clamp(margin / 0.16, 0, 1) * clamp(1.25 - bestErr * 0.55, 0, 1);
+  return {
+    key: bestKey,
+    f1: f1 / wsum,
+    f2: f2 / wsum,
+    f3: f3 / wsum,
+    scale: scale / wsum,
+    err: bestRaw,
+    margin,
+    conf: clamp(conf, 0, 1),
+  };
+}
+
+/* state-side voice helpers */
+let VOICE = VOICE_TYPES.baritone;
+let TGT = VOWELS;
+function voiceType() { return VOICE_TYPES[S.voice] || VOICE_TYPES.baritone; }
+function tractScale() { return voiceType().tract * S.cal.factor; }
+function scaleVowels(k) {
+  const out = {};
+  for (const key of VOWEL_KEYS) {
+    const v = VOWELS[key];
+    out[key] = { ...v, f: v.f.map((f) => f * k) };
+  }
+  return out;
+}
+function refreshVoice() {
+  VOICE = voiceType();
+  TGT = scaleVowels(tractScale());
+}
+
+/* the singer's own voice type and tract calibration are remembered locally;
+   a sandboxed frame may block storage, so every access is guarded */
+const PREF_KEY = 'vtl.prefs.v2';
+function savePrefs() {
+  try {
+    localStorage.setItem(PREF_KEY, JSON.stringify({ voice: S.voice, cal: S.cal.factor, locked: S.cal.locked }));
+  } catch (e) { /* storage unavailable */ }
+}
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(PREF_KEY);
+    if (!raw) return;
+    const p = JSON.parse(raw);
+    if (p && VOICE_TYPES[p.voice]) S.voice = p.voice;
+    if (p && isFinite(p.cal)) { S.cal.factor = clamp(p.cal, 0.82, 1.22); S.cal.locked = !!p.locked; }
+  } catch (e) { /* storage unavailable */ }
+}
+
 /* ---------------- math: sine table, FFT, resample ---------------- */
 const SIN_N = 4096;
 const SIN_TAB = new Float32Array(SIN_N + 1);
@@ -288,8 +486,9 @@ function cepstralFormants(seg, sr, f0) {
 /* pick the candidate triple that best matches a vowel prototype and the previous frame */
 function tripleScore(t, prev) {
   let dmin = Infinity;
-  for (const k in VOWELS) {
-    const v = VOWELS[k];
+  const TG = TGT || VOWELS;
+  for (const k in TG) {
+    const v = TG[k];
     const d =
       Math.pow(Math.log2(t[0] / v.f[0]) / 0.24, 2) +
       Math.pow(Math.log2(t[1] / v.f[1]) / 0.24, 2) +
@@ -571,29 +770,36 @@ async function analyzeBuffer(samples, sr, onProgress) {
   const win = hamming(W);
   const spec = new Float32Array(nCols * BINS);
   const re = new Float64Array(W), im = new Float64Array(W);
-  const loDb = new Float32Array(nCols), hiDb = new Float32Array(nCols);
+  const loDb = new Float32Array(nCols), hiDb = new Float32Array(nCols), ringDb = new Float32Array(nCols);
   const wavePeaks = [];
   let maxDb = -200;
 
   const binHz = asr / W;
   const b1000 = Math.round(1000 / binHz);
+  const b500 = Math.round(500 / binHz);
+  const b1500 = Math.round(1500 / binHz);
   const b2000 = Math.round(2000 / binHz);
+  const b2500 = Math.round(2500 / binHz);
+  const b3500 = Math.round(3500 / binHz);
   const b4000 = Math.round(4000 / binHz);
 
   for (let c = 0; c < nCols; c++) {
     const off = c * HOP;
     for (let i = 0; i < W; i++) { re[i] = (ds[off + i] || 0) * win[i]; im[i] = 0; }
     fft(re, im);
-    let lo = 0, hi = 0;
+    let lo = 0, hi = 0, ringHi = 0, ringLo = 0;
     for (let b = 0; b < BINS; b++) {
       const mag = Math.hypot(re[b], im[b]);
       const db = 20 * Math.log10(mag / (W * 0.25) + 1e-9);
       spec[c * BINS + b] = db;
       if (b <= b1000) lo += mag * mag;
       if (b >= b2000 && b <= b4000) hi += mag * mag;
+      if (b >= b2500 && b <= b3500) ringHi += mag * mag;
+      if (b >= b500 && b <= b1500) ringLo += mag * mag;
     }
     loDb[c] = 10 * Math.log10(lo + 1e-12);
     hiDb[c] = 10 * Math.log10(hi + 1e-12);
+    ringDb[c] = 10 * Math.log10((ringHi + 1e-12) / (ringLo + 1e-12));
     if (c > 0 && (c % 2) === 0) {
       let mn = 0, mx = 0;
       for (let i = 0; i < HOP; i++) {
@@ -624,6 +830,7 @@ async function analyzeBuffer(samples, sr, onProgress) {
   const fW = 256, fWin = hamming(fW);
   const asr8 = 8000;
   const ds8 = resample(ds, asr, asr8);
+  const envRaw = new Float32Array(ENV_N);
   const pe8 = new Float32Array(ds8.length);
   pe8[0] = ds8[0];
   for (let i = 1; i < ds8.length; i++) pe8[i] = ds8[i] - 0.97 * ds8[i - 1];
@@ -648,24 +855,24 @@ async function analyzeBuffer(samples, sr, onProgress) {
     const cOff = clamp(off, 0, Math.max(0, preEmph.length - cW));
     const segC = new Float32Array(cW);
     for (let k = 0; k < cW; k++) segC[k] = (preEmph[cOff + k] || 0) * cWin[k];
-    let f1 = 0, f2 = 0, f3 = 0;
+    let f1 = 0, f2 = 0, f3 = 0, vkey = null, vconf = 0, vscale = 0;
     const a = lpcCoeffs(seg2, 14);
-    if (a) {
-      const candP = selectFormants(formantPoles(a, asr8), prevF);
-      const candC = cepstralFormants(segC, asr, f0);
-      let pf = chooseTriple([candP, candC], prevF);
-      if (!pf) {
-        lpcEnvelope(a, freqs, asr8, env);
-        pf = pickFormants(env, freqs);
+    if (a && level > 0.004 && f0 > 0) {
+      lpcEnvelope(a, ENV_FREQS, asr8, envRaw);
+      const fit = fitVowelEnvelope(envRaw, voiceType().tract, 1.6);
+      if (fit) {
+        f1 = fit.f1; f2 = fit.f2; f3 = fit.f3;
+        vkey = fit.key; vconf = fit.conf; vscale = fit.scale;
+        prevF = { f1, f2, f3 };
       }
-      if (pf) { f1 = pf[0]; f2 = pf[1]; f3 = pf[2]; prevF = { f1, f2, f3 }; }
     }
 
     const cIdx = clamp(Math.round((off + pW / 2 - W / 2) / HOP), 0, nCols - 1);
     const bright = hiDb[cIdx] - loDb[cIdx];
     const h1h2 = h1h2FromSpectrum(spec, cIdx, BINS, binHz, f0);
+    const ring = ringDb[cIdx];
 
-    frames[i] = { t, f0, conf, level, f1, f2, f3, bright, h1h2 };
+    frames[i] = { t, f0, conf, level, f1, f2, f3, bright, h1h2, ring, vkey, vconf, vscale };
     if ((i & 31) === 0) {
       onProgress && onProgress(0.4 + 0.55 * i / nFrames, '음높이·포먼트 추적 중');
       await tick();
@@ -702,6 +909,14 @@ async function analyzeBuffer(samples, sr, onProgress) {
   const f3 = formFrames.length ? median(formFrames.map((f) => f.f3)) : 0;
   const hVals = frames.filter((f) => f.f0 > 0 && f.h1h2 != null).map((f) => f.h1h2);
   const h1h2 = hVals.length >= 3 ? median(hVals) : null;
+  const ringVals = frames.filter((f) => f.f0 > 0 && f.conf > 0.45 && isFinite(f.ring)).map((f) => f.ring);
+  const ring = ringVals.length >= 3 ? median(ringVals) : null;
+  const fitFrames = frames.filter((f) => f.vkey && f.vconf > 0.25);
+  const vscale = fitFrames.length >= 3 ? median(fitFrames.map((f) => f.vscale)) : 0;
+  const counts = {};
+  for (const f of fitFrames) counts[f.vkey] = (counts[f.vkey] || 0) + 1;
+  let vkey = null;
+  for (const k in counts) if (!vkey || counts[k] > counts[vkey]) vkey = k;
   const cms = 35000;
   let vtl = 0;
   if (f1 > 0 && f2 > 0 && f3 > 0) {
@@ -709,6 +924,10 @@ async function analyzeBuffer(samples, sr, onProgress) {
   }
   let vowel = null;
   if (f1 > 0 && f2 > 0) vowel = nearestVowel(f1, f2);
+  if (vowel && vkey) {
+    const vv = TGT[vkey] || VOWELS[vkey];
+    vowel = { key: vkey, ...vv, dist: 0 };
+  }
 
   const dbAvg = 20 * Math.log10(Math.max(1e-6, rmsOf(mono)));
 
@@ -728,6 +947,10 @@ async function analyzeBuffer(samples, sr, onProgress) {
       voicedDur: voiced.length / fps,
       nVoiced: voiced.length,
       h1h2,
+      ring,
+      vowelKey: vkey,
+      vowelConf: fitFrames.length ? median(fitFrames.map((f) => f.vconf)) : 0,
+      scale: vscale,
     },
   };
 }
@@ -735,8 +958,9 @@ async function analyzeBuffer(samples, sr, onProgress) {
 /* nearest cardinal vowel in (log F1, log F2) space */
 function nearestVowel(f1, f2) {
   let best = null, bd = Infinity;
-  for (const key in VOWELS) {
-    const v = VOWELS[key];
+  const TG = TGT || VOWELS;
+  for (const key in TG) {
+    const v = TG[key];
     const d = Math.pow(Math.log2(f1 / v.f[0]) / 0.32, 2) + Math.pow(Math.log2(f2 / v.f[1]) / 0.36, 2);
     if (d < bd) { bd = d; best = { key, ...v, dist: Math.sqrt(d) }; }
   }
@@ -765,9 +989,10 @@ function synthesize(sim) {
   const f0 = midiToFreq(sim.midi);
 
   const formants = [];
+  const vs = tractScale();
   for (let i = 0; i < 5; i++) {
     const shift = i === 0 ? reg.shift : reg.shift * 0.55;
-    formants.push([v.f[i] * (1 + shift), BWS[i] * (1 + reg.bw), FAMP[i]]);
+    formants.push([v.f[i] * vs * (1 + shift), BWS[i] * (1 + reg.bw), FAMP[i]]);
   }
   if (sim.nasal) {
     formants.push([280, 130, 0.30]);
@@ -895,7 +1120,13 @@ const GL = {
 function drawGlottis(g, W, H, st) {
   const p = st.phase % 1;
   const reg = REGISTERS[st.reg] || REGISTERS.M2;
-  const oq = reg.oq;
+  const stretch = clamp(st.stretch == null ? 0.3 : st.stretch, 0, 1);
+  const add = clamp(st.add == null ? 0.5 : st.add, 0, 1);
+  /* adduction sets how long the glottis stays open and how completely it
+     closes: a pressed setting (add -> 1) closes longer and tighter, a breathy
+     one (add -> 0) keeps a gap and never fully closes */
+  const oq = clamp(reg.oq * (1.14 - 0.32 * add), 0.3, 0.97);
+  const minGap = 0.08 + 0.6 * Math.pow(clamp((0.5 - add) / 0.5, 0, 1), 1.5);
   let open01;
   if (p < oq) open01 = 0.5 * (1 - Math.cos((Math.PI * p) / oq));
   else open01 = 0.5 * (1 + Math.cos((Math.PI * (p - oq)) / (1 - oq)));
@@ -949,8 +1180,11 @@ function drawGlottis(g, W, H, st) {
   g.translate(cx, cy);
 
   const taper = (y) => Math.pow(Math.max(0, Math.cos((y * Math.PI) / 2)), 0.5);
-  const gapMax = rx * 0.34 * (0.42 + 0.58 * lvl) * (0.15 + 0.85 * openQ);
+  const gapMax = rx * 0.34 * (0.42 + 0.58 * lvl) * (minGap + (1 - minGap) * openQ);
   const waveAmp = rx * 0.05 * (0.25 + 0.75 * openQ) * (0.5 + 0.5 * lvl);
+  /* a stretched fold is longer and its vibrating body thinner */
+  const bodyIn = 0.94 * (1 - 0.05 * stretch);
+  const thin = 1 - 0.18 * stretch;
   const nSeg = 54;
   const edgeX = (y, s) => {
     const gap = gapMax * taper(y);
@@ -1010,7 +1244,7 @@ function drawGlottis(g, W, H, st) {
     let started = false;
     for (let i = 0; i <= nSeg; i++) {
       const y = -1 + (2 * i) / nSeg;
-      const ox = s * rx * 0.94 * Math.sqrt(Math.max(0, 1 - y * y * 0.97));
+      const ox = s * rx * bodyIn * Math.sqrt(Math.max(0, 1 - y * y * 0.97)) * (1 + 0.05 * stretch);
       const x = ox + s * 0.5;
       if (!started) { g.moveTo(x, y * ry); started = true; } else g.lineTo(x, y * ry);
     }
@@ -1042,7 +1276,7 @@ function drawGlottis(g, W, H, st) {
     g.save();
     g.globalCompositeOperation = 'screen';
     g.beginPath();
-    g.ellipse(s * rx * 0.46, -ry * 0.22, rx * 0.18, ry * 0.3, s * 0.18, 0, TAU);
+    g.ellipse(s * rx * 0.46, -ry * 0.22, rx * 0.18 * thin, ry * 0.3, s * 0.18, 0, TAU);
     const hl = g.createRadialGradient(s * rx * 0.46, -ry * 0.22, 1, s * rx * 0.46, -ry * 0.22, rx * 0.3);
     hl.addColorStop(0, 'rgba(255,220,232,0.20)');
     hl.addColorStop(1, 'rgba(255,220,232,0)');
@@ -1098,7 +1332,17 @@ function drawGlottis(g, W, H, st) {
     g.moveTo(cx + rx * 0.7, cy - ry * 0.47);
     g.lineTo(cx + rx * 0.42, cy - ry * 0.24);
     g.stroke();
+    /* arytenoids carry the posterior closure (내전) */
+    g.fillStyle = 'rgba(255,170,190,0.62)';
+    g.textAlign = 'left';
+    g.fillText('피열연골', cx + rx * 1.0, cy + ry * 0.82);
+    g.strokeStyle = 'rgba(255,170,190,0.32)';
+    g.beginPath();
+    g.moveTo(cx + rx * 0.99, cy + ry * 0.79);
+    g.lineTo(cx + rx * 0.24, cy + ry * 0.86);
+    g.stroke();
   }
+
   g.restore();
 
   return openQ;
@@ -1585,6 +1829,143 @@ function drawSagittal(g, W, H, st) {
     g.fillText(L.text, tx, ty);
   }
   g.restore();
+
+  drawTractOverlay(g, W, H, st, X, Y, sc);
+}
+
+/* cheek/maxilla ring highlight, floating hyoid, tongue-root warning and the
+   tongue-position inset with the passaggio target zone */
+function drawTractOverlay(g, W, H, st, X, Y, sc) {
+  const ev = st.eval;
+  const ringGood = !!(ev && ev.resonanceTone === 'good');
+  const backed = !!(ev && ev.tongue && ev.tongue.backed);
+  const t = st.t || 0;
+
+  g.save();
+  /* 광대·상악(singer's formant) glow: forward and above the soft palate */
+  const cheekAlpha = ringGood ? 0.2 + 0.06 * Math.sin(t * 3.1) : 0.05;
+  const cheek = g.createRadialGradient(X(742), Y(330), 2, X(742), Y(330), 76 * sc);
+  cheek.addColorStop(0, `rgba(255,214,140,${cheekAlpha})`);
+  cheek.addColorStop(1, 'rgba(255,214,140,0)');
+  g.fillStyle = cheek;
+  g.beginPath();
+  g.ellipse(X(752), Y(332), 46 * sc, 30 * sc, -0.12, 0, TAU);
+  g.fill();
+  g.strokeStyle = `rgba(255,214,140,${ringGood ? 0.4 : 0.12})`;
+  g.lineWidth = 1.2 * sc;
+  g.setLineDash([3 * sc, 3 * sc]);
+  g.beginPath();
+  g.ellipse(X(752), Y(332), 46 * sc, 30 * sc, -0.12, 0, TAU);
+  g.stroke();
+  g.setLineDash([]);
+  g.font = `600 ${W < 460 ? 8.5 : 10}px Pretendard, system-ui, sans-serif`;
+  g.fillStyle = `rgba(255,224,164,${ringGood ? 0.9 : 0.45})`;
+  g.textAlign = 'right';
+  g.textBaseline = 'middle';
+  g.fillText('광대·상악 공명', X(968), Y(292));
+  g.strokeStyle = `rgba(255,214,140,${ringGood ? 0.45 : 0.16})`;
+  g.lineWidth = 1 * sc;
+  g.beginPath();
+  g.moveTo(X(900), Y(298));
+  g.lineTo(X(790), Y(326));
+  g.stroke();
+
+  /* tongue root / hyoid */
+  const amber = 'rgba(251,191,36,0.9)';
+  const teal = 'rgba(94,234,212,0.75)';
+  g.beginPath();
+  g.ellipse(X(596), Y(452), 30 * sc, 18 * sc, 0.3, 0, TAU);
+  const trg = g.createRadialGradient(X(596), Y(452), 1, X(596), Y(452), 34 * sc);
+  trg.addColorStop(0, backed ? 'rgba(251,191,36,0.4)' : 'rgba(94,234,212,0.22)');
+  trg.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = trg;
+  g.fill();
+
+  /* hyoid bone: a small horseshoe under the tongue base */
+  g.beginPath();
+  g.arc(X(582), Y(470), 7 * sc, 0.15 * Math.PI, 0.85 * Math.PI);
+  g.strokeStyle = backed ? amber : teal;
+  g.lineWidth = 2.2 * sc;
+  g.stroke();
+
+  g.font = `600 ${W < 460 ? 8.5 : 10}px Pretendard, system-ui, sans-serif`;
+  g.textAlign = 'left';
+  g.textBaseline = 'middle';
+  g.fillStyle = backed ? amber : teal;
+  g.fillText(backed ? '혀·설대 눌림' : '설골 · 유연하게 뜸', X(372), Y(540));
+  g.strokeStyle = backed ? amber : teal;
+  g.lineWidth = 1.2 * sc;
+  g.beginPath();
+  g.moveTo(X(452), Y(536));
+  g.lineTo(X(574), Y(474));
+  g.stroke();
+  g.restore();
+
+  /* ---------- tongue position inset ---------- */
+  const iw = Math.min(96, Math.max(70, W * 0.23));
+  const ih = iw * 0.86;
+  const ix = 10, iy = 26;
+  g.save();
+  g.fillStyle = 'rgba(6,22,32,0.72)';
+  g.strokeStyle = 'rgba(120,200,215,0.22)';
+  g.lineWidth = 1;
+  roundRect(g, ix, iy, iw, ih, 7);
+  g.fill();
+  g.stroke();
+  g.strokeStyle = 'rgba(120,200,215,0.12)';
+  for (let k = 1; k < 3; k++) {
+    g.beginPath();
+    g.moveTo(ix + (iw * k) / 3, iy + 2);
+    g.lineTo(ix + (iw * k) / 3, iy + ih - 2);
+    g.stroke();
+    g.beginPath();
+    g.moveTo(ix + 2, iy + (ih * k) / 3);
+    g.lineTo(ix + iw - 2, iy + (ih * k) / 3);
+    g.stroke();
+  }
+  const px = (front) => ix + 5 + clamp(front, 0, 1) * (iw - 10);
+  const py = (height) => iy + ih - 6 - clamp(height, 0, 1) * (ih - 12);
+  const zoneCode = ev && ev.zone ? ev.zone.code : 0;
+  if (zoneCode >= 1) {
+    g.fillStyle = 'rgba(251,191,36,0.12)';
+    g.strokeStyle = 'rgba(251,191,36,0.5)';
+    g.setLineDash([3, 3]);
+    g.beginPath();
+    g.rect(px(0.5), py(0.78), px(0.92) - px(0.5), py(0.4) - py(0.78));
+    g.fill();
+    g.stroke();
+    g.setLineDash([]);
+  }
+  const fh = ev && ev.tongue ? ev.tongue.front : null;
+  const hh = ev && ev.tongue ? ev.tongue.height : null;
+  if (fh != null && hh != null) {
+    g.beginPath();
+    g.arc(px(fh), py(hh), 4.4, 0, TAU);
+    g.fillStyle = backed ? 'rgba(251,191,36,0.95)' : 'rgba(45,212,191,0.95)';
+    g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.85)';
+    g.lineWidth = 1.1;
+    g.stroke();
+  }
+  g.fillStyle = 'rgba(160,205,220,0.6)';
+  g.font = '600 8px Pretendard, system-ui, sans-serif';
+  g.textAlign = 'left';
+  g.fillText('뒤', ix + 3, iy + ih - 1);
+  g.textAlign = 'right';
+  g.fillText('앞', ix + iw - 3, iy + ih - 1);
+  g.textAlign = 'center';
+  g.fillText('혀 위치', ix + iw / 2, iy - 5);
+  g.restore();
+}
+
+function roundRect(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
 }
 
 /* ============================================================
@@ -1827,11 +2208,13 @@ function drawVowelChart() {
   const cv = $('vowelCanvas');
   const { w, h } = fitCanvas(cv);
   const g = cv.getContext('2d');
-  const ink = themeInk();
+  /* the vowel chart always sits on the dark screen surface */
+  const ink = { grid: 'rgba(140,200,220,0.10)', axis: 'rgba(150,210,225,0.34)', text: 'rgba(180,220,235,0.66)' };
   g.clearRect(0, 0, w, h);
   const L = 30, R = 10, T = 8, B = 20;
   const plotW = w - L - R, plotH = h - T - B;
-  const f2max = 2600, f2min = 600, f1min = 200, f1max = 1050;
+  const ts = tractScale();
+  const f2max = 2600 * ts, f2min = 600 * ts, f1min = 200 * ts, f1max = 1050 * ts;
   const X = (f2) => L + ((f2max - clamp(f2, f2min, f2max)) / (f2max - f2min)) * plotW;
   const Y = (f1) => T + ((clamp(f1, f1min, f1max) - f1min) / (f1max - f1min)) * plotH;
 
@@ -1849,32 +2232,41 @@ function drawVowelChart() {
 
   /* axis labels */
   g.fillStyle = ink.text;
-  g.font = '9px "JetBrains Mono", monospace';
+  g.font = '8px "JetBrains Mono", monospace';
+  g.textAlign = 'left';
+  g.fillText('높은 혀', L + 3, T + 9);
+  g.fillText('낮은 혀', L + 3, T + plotH - 4);
+  g.textAlign = 'left';
+  g.fillText('앞', L + 2, h - 5);
   g.textAlign = 'right';
-  g.fillText('F1', L - 6, T + 8);
+  g.fillText('뒤', L + plotW, h - 5);
   g.textAlign = 'center';
-  g.fillText('F2 →', L + plotW / 2, h - 5);
-  g.textAlign = 'left';
-  g.fillText('높은 혀', L + 4, T + 12);
-  g.textAlign = 'right';
-  g.fillText('낮은 혀', L + plotW - 4, T + plotH - 4);
-  g.textAlign = 'left';
-  g.fillText('앞', L + plotW - 30, h - 5);
-  g.textAlign = 'right';
-  g.fillText('뒤', L + 20, h - 5);
+  g.fillText('F2', L + plotW / 2, h - 5);
 
-  /* reference vowels */
-  g.font = '10px Pretendard, system-ui, sans-serif';
+  /* reference vowels + the vowel quadrilateral they form */
+  const poly = ['i', 'e', 'a', 'o', 'u'].map((k) => {
+    const v = TGT[k] || VOWELS[k];
+    return { x: X(v.f[1]), y: Y(v.f[0]) };
+  });
+  g.beginPath();
+  poly.forEach((pt, i) => (i === 0 ? g.moveTo(pt.x, pt.y) : g.lineTo(pt.x, pt.y)));
+  g.closePath();
+  g.fillStyle = 'rgba(45,212,191,0.07)';
+  g.fill();
+  g.strokeStyle = 'rgba(45,212,191,0.28)';
+  g.lineWidth = 1;
+  g.stroke();
+  g.font = '600 10px Pretendard, system-ui, sans-serif';
   for (const key of ['i', 'e', 'a', 'o', 'u']) {
-    const v = VOWELS[key];
+    const v = TGT[key] || VOWELS[key];
     const x = X(v.f[1]), y = Y(v.f[0]);
     g.beginPath();
-    g.arc(x, y, 2.6, 0, TAU);
-    g.fillStyle = 'rgba(130,160,180,0.55)';
+    g.arc(x, y, 3, 0, TAU);
+    g.fillStyle = 'rgba(180,220,235,0.9)';
     g.fill();
-    g.fillStyle = ink.text;
+    g.fillStyle = 'rgba(200,235,245,0.8)';
     g.textAlign = 'left';
-    g.fillText('[' + v.sym + ']', x + 5, y + 3);
+    g.fillText('[' + v.sym + ']', x + 6, y + 3.5);
   }
 
   /* trajectory */
@@ -1981,6 +2373,8 @@ function drawRange() {
 const S = {
   mode: 'sim',
   sim: { vowel: 'a', midi: 57, register: 'M1', vib: true, vibRate: 5.5, vibDepth: 60, nasal: false, dur: 2.8 },
+  voice: 'baritone',
+  cal: { factor: 1, locked: false, measured: null, at: 0 },
   samples: null,
   sr: 44100,
   duration: 0,
@@ -2025,6 +2419,12 @@ const S = {
     reg: 'M2',
     regHold: 0,
     summary: null,
+    noiseFloor: 0.002,
+    voiceRun: 0,
+    smooth: null,
+    cal: null,
+    envRaw: null,
+    seg8: null,
   },
 };
 
@@ -2185,7 +2585,9 @@ function updateReport(an) {
   $('rpForm').textContent = su.f1 > 0
     ? Math.round(su.f1) + ' · ' + Math.round(su.f2) + ' · ' + Math.round(su.f3) + ' Hz'
     : '—';
-  $('rpVowel').textContent = su.vowel ? '[' + su.vowel.sym + '] ' + su.vowel.kr + ' (' + Math.round(su.f1) + '/' + Math.round(su.f2) + ')' : '—';
+  $('rpVowel').textContent = su.vowel ? '[' + su.vowel.sym + '] ' + su.vowel.kr + ' (' + Math.round(su.f1) + '/' + Math.round(su.f2) + ')' + (su.vowelConf ? ' · ' + Math.round(su.vowelConf * 100) + '%' : '') : '—';
+  const rpRing = $('rpRing');
+  if (rpRing) rpRing.textContent = su.ring != null ? (su.ring >= 0 ? '+' : '') + su.ring.toFixed(1) + ' dB' : '—';
   $('rpVtl').textContent = su.vtl > 0 ? su.vtl.toFixed(1) + ' cm' : '—';
   $('rpJitter').textContent = su.vib ? '±' + Math.max(1, su.vib.rough).toFixed(0) + '¢' : '—';
   $('rpDur').textContent = fmtTime(an.dur) + (su.voicedDur ? ' · 발성 ' + su.voicedDur.toFixed(1) + '초' : '');
@@ -2387,7 +2789,7 @@ function emptyLive() {
   return {
     live: true, frames: [], fps: 20, nFrames: 0, dur: 0.1, durFull: 0.1, trimmed: false,
     wavePeaks: new Float32Array(0), waveHop: 640, spec: null,
-    summary: { f0min: 0, f0max: 0, f0avg: 0, vib: null, f1: 0, f2: 0, f3: 0, vtl: 0, vowel: null, db: -60, voicedDur: 0, nVoiced: 0, h1h2: null },
+    summary: { f0min: 0, f0max: 0, f0avg: 0, vib: null, f1: 0, f2: 0, f3: 0, vtl: 0, vowel: null, db: -60, voicedDur: 0, nVoiced: 0, h1h2: null, ring: null, vowelKey: null, vowelConf: 0, scale: 0 },
   };
 }
 
@@ -2415,6 +2817,10 @@ function liveReset() {
   L.summary = null;
   L.lastSummary = 0;
   L.lastReport = 0;
+  L.noiseFloor = 0.002;
+  L.voiceRun = 0;
+  L.smooth = null;
+  L.cal = null;
 }
 
 function stopMic(opts) {
@@ -2562,13 +2968,21 @@ function tickLive(nowMs) {
   let sum = 0;
   for (let i = 0; i < L.buf.length; i++) sum += L.buf[i] * L.buf[i];
   const rms = Math.sqrt(sum / L.buf.length);
+
+  /* adaptive noise floor: tracked from quiet stretches, so room noise and
+     consonants are not read as a vowel. Speech needs ~2.4x the floor. */
+  if (!L.noiseFloor) L.noiseFloor = 0.002;
+  if (rms < L.noiseFloor * 1.8) L.noiseFloor = L.noiseFloor * 0.9 + rms * 0.1;
+  else L.noiseFloor = Math.min(L.noiseFloor * 1.0006 + 1e-7, 0.03);
+  const gate = Math.max(0.0045, L.noiseFloor * 2.4);
+
   const ds = resample(L.buf, sr, 16000);
   const W = 512;
   const off = Math.max(0, ds.length - W);
   let f0 = 0, conf = 0;
-  if (rms > 0.0035) {
+  if (rms > gate) {
     const y = trackPitch(ds, off, W, 16000, 60, 1250);
-    if (y.clarity > 0.4) { f0 = y.f0; conf = y.clarity; }
+    if (y.clarity > 0.45) { f0 = y.f0; conf = y.clarity; }
   }
   if (f0 > 0) {
     L.f0Hist.push(f0);
@@ -2579,18 +2993,48 @@ function tickLive(nowMs) {
     L.f0Hist = [];
   }
 
-  let f1 = 0, f2 = 0, f3 = 0;
-  if (f0 > 0 && (L.tick % 2 === 0 || !L.prevF)) {
-    const pf = liveFormants(ds, f0);
-    if (pf) { f1 = pf[0]; f2 = pf[1]; f3 = pf[2]; L.prevF = { f1, f2, f3 }; }
-  }
-  if (!f1 && L.prevF) { f1 = L.prevF.f1; f2 = L.prevF.f2; f3 = L.prevF.f3; }
+  /* voiced gate: two clean voiced frames in a row before formants are read,
+     so breath noise, silence and consonants never scramble the vowel */
+  const voiced = f0 > 0 && conf >= 0.5 && rms > gate * 1.15;
+  L.voiceRun = voiced ? Math.min(40, L.voiceRun + 1) : 0;
+  const reliable = voiced && L.voiceRun >= 2;
 
-  const tilt = f0 > 0 ? harmonicTilt(ds, 16000, f0) : { bright: -32, h1h2: null };
+  let fit = null;
+  if (reliable && (L.tick % 2 === 0 || !L.smooth)) fit = liveFormants(ds, f0);
+  if (fit) {
+    if (!L.smooth) {
+      L.smooth = { f1: fit.f1, f2: fit.f2, f3: fit.f3, scale: fit.scale, conf: fit.conf, key: fit.key };
+    } else {
+      const k = 0.45;
+      L.smooth.f1 = lerp(L.smooth.f1, fit.f1, k);
+      L.smooth.f2 = lerp(L.smooth.f2, fit.f2, k);
+      L.smooth.f3 = lerp(L.smooth.f3, fit.f3, k);
+      L.smooth.scale = lerp(L.smooth.scale, fit.scale, 0.18);
+      L.smooth.conf = lerp(L.smooth.conf, fit.conf, 0.3);
+      if (fit.conf > 0.35 || fit.key === L.smooth.key) L.smooth.key = fit.key;
+    }
+    L.prevF = fit;
+    if (L.cal && fit.conf > 0.2) L.cal.samples.push({ scale: fit.scale, f1: fit.f1, f2: fit.f2, t: L.now });
+  }
+  const held = !fit;
+  let f1 = 0, f2 = 0, f3 = 0, vkey = null, vconf = 0, vscale = 0;
+  if (L.smooth) {
+    f1 = L.smooth.f1; f2 = L.smooth.f2; f3 = L.smooth.f3;
+    vkey = L.smooth.key; vconf = L.smooth.conf; vscale = L.smooth.scale;
+  } else if (L.prevF) {
+    f1 = L.prevF.f1; f2 = L.prevF.f2; f3 = L.prevF.f3;
+    vkey = L.prevF.key; vconf = L.prevF.conf; vscale = L.prevF.scale;
+  }
+  if (!voiced) { f1 = 0; f2 = 0; f3 = 0; }
+  if (L.cal && ((L.now - L.cal.t0 >= 1.0 && L.cal.samples.length >= 4) || L.now - L.cal.t0 >= 2.0)) finishCalibration();
+
+  const tilt = f0 > 0 && voiced ? harmonicTilt(ds, 16000, f0) : { bright: -32, h1h2: null, ring: null };
   const frame = {
     t: L.now, f0, conf, level: rms,
     f1, f2, f3,
-    bright: tilt.bright, h1h2: tilt.h1h2,
+    bright: tilt.bright, h1h2: tilt.h1h2, ring: tilt.ring,
+    vkey, vconf, vscale, voiced: reliable, held,
+    rel: reliable ? clamp(0.3 + 0.7 * vconf, 0, 1) : 0,
   };
   frame.reg = stableRegister(frame);
   L.frames.push(frame);
@@ -2619,53 +3063,43 @@ function stableRegister(frame) {
 function liveFormants(ds16, f0) {
   const L = S.live;
   const ds8 = resample(ds16, 16000, 8000);
+  if (ds8.length < 320) return null;
   const pe8 = new Float32Array(ds8.length);
   pe8[0] = ds8[0] || 0;
   for (let i = 1; i < ds8.length; i++) pe8[i] = ds8[i] - 0.97 * ds8[i - 1];
   const fW = 320;
   const off8 = Math.max(0, pe8.length - fW);
-  const seg8 = new Float32Array(fW);
+  const seg8 = L.seg8 || (L.seg8 = new Float32Array(fW));
   for (let k = 0; k < fW; k++) seg8[k] = (pe8[off8 + k] || 0) * LIVE_W8[k];
   const a = lpcCoeffs(seg8, 14);
   if (!a) return null;
-  const candP = selectFormants(formantPoles(a, 8000), L.prevF);
-  const pe16 = new Float32Array(ds16.length);
-  pe16[0] = ds16[0] || 0;
-  for (let i = 1; i < ds16.length; i++) pe16[i] = ds16[i] - 0.97 * ds16[i - 1];
-  const cW = 512;
-  const off16 = Math.max(0, pe16.length - cW);
-  const seg16 = new Float32Array(cW);
-  for (let k = 0; k < cW; k++) seg16[k] = (pe16[off16 + k] || 0) * LIVE_W16[k];
-  const candC = cepstralFormants(seg16, 16000, f0);
-  const pf = chooseTriple([candP, candC], L.prevF);
-  if (!pf) return null;
-  L.hist.push({ f1: pf[0], f2: pf[1], f3: pf[2] });
-  if (L.hist.length > 5) L.hist.shift();
-  if (L.hist.length < 2) return pf;
-  return [
-    median(L.hist.map((h) => h.f1)),
-    median(L.hist.map((h) => h.f2)),
-    median(L.hist.map((h) => h.f3)),
-  ];
+  const env = L.envRaw || (L.envRaw = new Float32Array(ENV_N));
+  lpcEnvelope(a, ENV_FREQS, 8000, env);
+  const prior = S.cal.locked ? tractScale() : voiceType().tract;
+  const lambda = S.cal.locked ? 3.2 : 1.2;
+  return fitVowelEnvelope(env, prior, lambda);
 }
 
 function harmonicTilt(ds, sr, f0) {
   const N = 1024;
-  if (!f0 || ds.length < N) return { bright: -30, h1h2: null };
+  if (!f0 || ds.length < N) return { bright: -30, h1h2: null, ring: null };
   const re = new Float64Array(N), im = new Float64Array(N);
   const w = hamming(N);
   const off = ds.length - N;
   for (let i = 0; i < N; i++) re[i] = (ds[off + i] || 0) * w[i];
   fft(re, im);
   const binHz = sr / N;
-  let lo = 0, hi = 0;
+  let lo = 0, hi = 0, ringHi = 0, ringLo = 0;
   for (let b = 1; b < N / 2; b++) {
     const f = b * binHz;
     const m = re[b] * re[b] + im[b] * im[b];
     if (f <= 1000) lo += m;
     if (f >= 2000 && f <= 4000) hi += m;
+    if (f >= 2500 && f <= 3500) ringHi += m;
+    if (f >= 500 && f <= 1500) ringLo += m;
   }
   const bright = 10 * Math.log10((hi + 1e-12) / (lo + 1e-12));
+  const ring = 10 * Math.log10((ringHi + 1e-12) / (ringLo + 1e-12));
   const peak = (f) => {
     let best = 0;
     const b0 = Math.max(1, Math.round(f / binHz));
@@ -2681,7 +3115,7 @@ function harmonicTilt(ds, sr, f0) {
     const a1 = peak(f0), a2 = peak(f0 * 2);
     if (a1 > 0 && a2 > 0) h1h2 = clamp(20 * Math.log10(a1 / a2), -30, 40);
   }
-  return { bright, h1h2 };
+  return { bright, h1h2, ring };
 }
 
 function liveColumn(ds16) {
@@ -2740,6 +3174,12 @@ function liveSummary() {
   const f1 = mf('f1'), f2 = mf('f2'), f3 = mf('f3');
   const levels = recent.map((f) => f.level).filter((v) => v > 0.0005);
   const hs = recent.filter((f) => f.h1h2 != null).map((f) => f.h1h2);
+  const rings = recent.filter((f) => f.ring != null && isFinite(f.ring)).map((f) => f.ring);
+  const fitFrames = recent.filter((f) => f.voiced && f.vkey && f.vconf > 0.2);
+  const counts = {};
+  for (const f of fitFrames) counts[f.vkey] = (counts[f.vkey] || 0) + 1;
+  let vkey = null;
+  for (const k in counts) if (!vkey || counts[k] > counts[vkey]) vkey = k;
   let vib = null;
   const gaps = [];
   for (let i = 1; i < recent.length; i++) gaps.push(recent[i].t - recent[i - 1].t);
@@ -2761,7 +3201,11 @@ function liveSummary() {
     f0avg: voiced.length ? voiced.reduce((s, f) => s + f.f0, 0) / voiced.length : 0,
     vib,
     f1, f2, f3, vtl,
-    vowel: f1 > 0 && f2 > 0 ? nearestVowel(f1, f2) : null,
+    vowel: vkey ? { key: vkey, ...(TGT[vkey] || VOWELS[vkey]), dist: 0 } : (f1 > 0 && f2 > 0 ? nearestVowel(f1, f2) : null),
+    vowelKey: vkey,
+    vowelConf: fitFrames.length ? median(fitFrames.map((f) => f.vconf)) : 0,
+    scale: fitFrames.length ? median(fitFrames.map((f) => f.vscale)) : 0,
+    ring: rings.length >= 3 ? median(rings) : null,
     db: levels.length ? 20 * Math.log10(median(levels)) : -60,
     voicedDur: voiced.length / fps,
     nVoiced: voiced.length,
@@ -2884,6 +3328,373 @@ function drawLiveTimeline() {
   g.fillText('최근 ' + LIVE_SPAN + '초 · 음높이 궤적', w - pad, 16);
 }
 
+/* ============================================================
+   Performance evaluation — shared by live, simulator and file
+   Everything here reads the same frame objects; nothing is measured
+   that the microphone cannot see (muscle use is a guide, not a sensor).
+   ============================================================ */
+function recentFrames(sec) {
+  const an = S.analysis;
+  if (!an || !an.frames) return [];
+  if (S.live.active) return S.live.frames.filter((f) => f.t > S.live.now - sec);
+  const now = S.playhead;
+  return an.frames.filter((f) => f.t <= now + 0.03 && f.t > now - sec);
+}
+
+function hnrFromClarity(c) {
+  const p = clamp(c, 0.05, 0.995);
+  return clamp(10 * Math.log10(p / (1 - p)), 0, 30);
+}
+
+function stretchOf(f0) {
+  const v = voiceType();
+  if (!(f0 > 0)) return null;
+  const lo = v.primoC * 0.72;
+  const hi = v.secC * 2.0;
+  return clamp(Math.log2(f0 / lo) / Math.log2(hi / lo), 0, 1);
+}
+
+function stretchLabel(s) {
+  if (s == null) return '—';
+  if (s < 0.3) return '짧고 두꺼움';
+  if (s < 0.62) return '중간 신전';
+  return '신전(늘어남)';
+}
+
+function adductionOf(fr, recent) {
+  const hs = (recent || []).filter((f) => f.h1h2 != null && f.f0 > 0).map((f) => f.h1h2);
+  const h = fr && fr.h1h2 != null ? fr.h1h2 : (hs.length >= 3 ? median(hs) : null);
+  const hnr = fr ? hnrFromClarity(fr.conf) : 0;
+  let add = h == null ? 0.5 : clamp(0.5 - h / 42, 0, 1);
+  if (hnr < 8) add -= (8 - hnr) / 40;
+  add = clamp(add, 0, 1);
+  let label, short;
+  if (add < 0.34) { label = '많이 열림(기식/바람)'; short = '열림'; }
+  else if (add > 0.67) { label = '좁혀짐(단단/눌림)'; short = '눌림'; }
+  else { label = '균형 내전'; short = '균형'; }
+  return { add, label, short, h1h2: h, hnr };
+}
+
+function zoneOf(f0) {
+  const v = voiceType();
+  if (!(f0 > 0)) return { code: 0, label: '—', zone: 'none' };
+  if (f0 >= v.sec[0] * 0.985 && f0 <= v.sec[1] * 1.02) return { code: 2, label: '2차 빠사지오', zone: 'sec' };
+  if (f0 >= v.primo[0] * 0.985 && f0 <= v.primo[1] * 1.02) return { code: 1, label: '1차 빠사지오', zone: 'primo' };
+  if (f0 > v.sec[1]) return { code: 3, label: '2차 위 (고음)', zone: 'above' };
+  if (f0 > v.primo[1]) return { code: 1.5, label: '1·2차 사이', zone: 'between' };
+  return { code: 0, label: '1차 아래 (흉성)', zone: 'below' };
+}
+
+function ringOf(recent, fr) {
+  const rs = (recent || []).filter((f) => f.ring != null && isFinite(f.ring) && f.f0 > 0).map((f) => f.ring);
+  if (fr && fr.ring != null && isFinite(fr.ring)) rs.push(fr.ring);
+  if (!rs.length) return null;
+  return median(rs);
+}
+
+function ringLabel(r) {
+  if (r == null) return '—';
+  if (r > -14) return '울림 좋음';
+  if (r > -20) return '보통';
+  return '약함';
+}
+
+/* tongue body & hyoid: formants give height/front, while a pharyngeal
+   squeeze or a pressed setting is the warning sign for a pressed tongue root */
+function tongueOf(fr, recent) {
+  const k = tractScale();
+  const f1hi = 780 * k, f1lo = 250 * k, f2lo = 800 * k, f2hi = 2400 * k;
+  const uses = (recent && recent.length ? recent : (fr ? [fr] : [])).filter((f) => f.f1 > 120 && f.f2 > 120);
+  let height = null, front = null;
+  if (uses.length) {
+    height = median(uses.map((f) => clamp((f1hi - f.f1) / (f1hi - f1lo), 0, 1)));
+    front = median(uses.map((f) => clamp((f.f2 - f2lo) / (f2hi - f2lo), 0, 1)));
+  }
+  const seq = (recent || []).filter((f) => f.f2 > 120);
+  let dF2 = 0, dF1 = 0;
+  if (seq.length >= 4) {
+    const a = seq.slice(0, Math.max(1, seq.length >> 1));
+    const b = seq.slice(seq.length >> 1);
+    const m2a = median(a.map((f) => f.f2)), m2b = median(b.map((f) => f.f2));
+    const m1a = median(a.map((f) => f.f1)), m1b = median(b.map((f) => f.f1));
+    if (m2a > 0) dF2 = m2b / m2a - 1;
+    if (m1a > 0) dF1 = m1b / m1a - 1;
+  }
+  const add = fr ? adductionOf(fr, recent) : { add: 0.5 };
+  const backed = (dF2 < -0.07 && dF1 < -0.03) || (fr && fr.f2 > 0 && fr.f2 < 950 * k && fr.f1 > 620 * k) || add.add > 0.76;
+  return {
+    height, front, dF2, dF1,
+    backed,
+    msg: backed
+      ? '혀·설대 아래/뒤로 눌림 주의 · 유연하게 띄우기'
+      : '혀·설대 유연하게 떠 있음 · 광대 위 호흡 지탱',
+  };
+}
+
+function supportOf(recent) {
+  const v = (recent || []).filter((f) => f.f0 > 0 && f.conf > 0.45 && f.level > 0.003);
+  if (v.length < 6) return null;
+  const levels = v.map((f) => f.level);
+  const mean = levels.reduce((s, x) => s + x, 0) / levels.length;
+  const cv = mean > 0 ? std(levels) / mean : 0;
+  const f0s = v.map((f) => f.f0);
+  const cents = f0s.map((f, i) => {
+    const a = f0s[Math.max(0, i - 1)], b = f0s[Math.min(f0s.length - 1, i + 1)];
+    return 1200 * Math.log2(f / ((a + b) / 2 || f));
+  });
+  const rough = median(cents.map((c) => Math.abs(c - median(cents))));
+  const hs = v.filter((f) => f.h1h2 != null).map((f) => f.h1h2);
+  const hMed = hs.length >= 3 ? median(hs) : null;
+  const steady = clamp(1 - (cv - 0.08) / 0.30, 0, 1);
+  const pitchSteady = clamp(1 - (rough - 6) / 30, 0, 1);
+  const breath = hMed == null ? 0.7 : clamp(1 - Math.abs(hMed - 4) / 22, 0, 1);
+  const score = Math.round(100 * (0.45 * steady + 0.35 * pitchSteady + 0.2 * breath));
+  return {
+    score,
+    label: score >= 70 ? '지지 안정' : score >= 45 ? '지지 보통' : '호흡 흔들림',
+    cv, rough, h1h2: hMed,
+  };
+}
+
+function evaluateVoice() {
+  const fr = frameAt(S.playhead);
+  const recent = recentFrames(1.6);
+  const v = voiceType();
+  const f0 = fr && fr.f0 > 0 ? fr.f0 : 0;
+  const stretch = stretchOf(f0);
+  const add = adductionOf(fr, recent);
+  const zone = zoneOf(f0);
+  const support = supportOf(recent);
+  const tongue = tongueOf(fr, recent);
+  const ring = ringOf(recent, fr);
+  const f1 = fr && fr.f1 > 0 ? fr.f1 : 0;
+  const f1f0 = f1 > 0 && f0 > 0 ? f1 / f0 : 0;
+  const pressed = add.add > 0.67 && add.h1h2 != null && add.h1h2 < -4;
+  const weakRing = ring == null || ring < -21;
+
+  /* zygomatic ring vs a grabbed throat */
+  let resonance, resonanceTone;
+  if (pressed && (weakRing || add.add > 0.8)) {
+    resonance = '목에 붙들림 · 광대/입 열림 필요';
+    resonanceTone = 'warn';
+  } else if (!weakRing && !pressed) {
+    resonance = '광대 위 공명 열림 (목 잡힘 없음)';
+    resonanceTone = 'good';
+  } else if (weakRing) {
+    resonance = '광대·입 열림 필요 (울림 약함)';
+    resonanceTone = 'soft';
+  } else {
+    resonance = '공명 보통 · 목 힘 살짝 풀기';
+    resonanceTone = 'soft';
+  }
+
+  /* passaggio coaching badge */
+  let badge, badgeTone = 'good';
+  if (!(f0 > 0) || !fr || !(fr.f1 > 0)) {
+    badge = '발성 대기 · 소리를 내면 분석합니다';
+    badgeTone = 'idle';
+  } else if (tongue.backed && (zone.code === 1 || zone.code === 2 || zone.code >= 3)) {
+    badge = '혀 뒤로 당김 주의 · 설대 띄우기';
+    badgeTone = 'warn';
+  } else if (add.add > 0.8 && add.h1h2 != null && add.h1h2 < -6) {
+    badge = '성대 과압·눌림 주의';
+    badgeTone = 'warn';
+  } else if (add.add < 0.2) {
+    badge = '성문 열림(브레이크 주의)';
+    badgeTone = 'warn';
+  } else if (zone.code === 2) {
+    badge = f1f0 > 3.4 ? '2차 빠사지오 · 커버링 더 필요' : '2차 빠사지오 · 커버링 안정';
+    badgeTone = f1f0 > 3.4 ? 'soft' : 'good';
+  } else if (zone.code === 1) {
+    badge = f1f0 > 3.4 ? '1차 빠사지오 · 모음 좁히기(커버링)' : '1차 빠사지오 · 커버링 안정';
+    badgeTone = f1f0 > 3.4 ? 'soft' : 'good';
+  } else if (zone.code === 3) {
+    badge = '2차 위 고음 · 지지와 커버링 유지';
+    badgeTone = 'soft';
+  } else {
+    badge = '흉성 구간 · 모음·지지 유지';
+    badgeTone = 'soft';
+  }
+
+  return {
+    f0, note: f0 > 0 ? noteLabel(f0) : '—', stretch,
+    stretchLabel: stretchLabel(stretch),
+    add, zone, support, tongue, ring,
+    ringLabel: ringLabel(ring),
+    resonance, resonanceTone,
+    f1, f1f0, badge, badgeTone,
+    voice: v,
+    active: S.live.active || S.mode === 'sim' || S.mode === 'file',
+  };
+}
+
+/* ---------------- personal calibration (1 s on [아]) ---------------- */
+function calStatus(text) {
+  const el = $('calStatus');
+  if (el) el.textContent = text;
+}
+
+function startCalibration() {
+  if (!S.live.active) {
+    calStatus('먼저 실시간 마이크를 켜고 [아]로 불러 주세요');
+    return;
+  }
+  S.live.cal = { t0: S.live.now, samples: [] };
+  calStatus('지금 [아]로 1초간 불러 주세요…');
+}
+
+function finishCalibration() {
+  const L = S.live;
+  const cal = L.cal;
+  L.cal = null;
+  if (!cal) return;
+  const good = cal.samples.filter((s) => isFinite(s.scale) && s.scale > 0.5);
+  if (good.length < 2) {
+    calStatus('충분히 들리지 않았습니다 · [아]로 조금 더 크게 다시 시도해 주세요');
+    return;
+  }
+  const measured = median(good.map((s) => s.scale));
+  S.cal.factor = clamp(measured / voiceType().tract, 0.82, 1.22);
+  S.cal.locked = true;
+  S.cal.measured = { f1: median(good.map((s) => s.f1)), f2: median(good.map((s) => s.f2)), scale: measured, at: Date.now() };
+  refreshVoice();
+  updateCalUI();
+  savePrefs();
+  calStatus('보정 완료 · 성도 기준 ×' + S.cal.factor.toFixed(2) + ' (F1 ' + Math.round(S.cal.measured.f1) + ' / F2 ' + Math.round(S.cal.measured.f2) + ' Hz)');
+}
+
+function updateCalUI() {
+  const sl = $('calSlider');
+  if (sl) sl.value = String(Math.round(S.cal.factor * 100));
+  const rd = $('calRead');
+  if (rd) rd.textContent = '×' + S.cal.factor.toFixed(2) + (S.cal.locked ? ' · 내 기준' : ' · 기본');
+  const hint = $('voiceHint');
+  if (hint) {
+    const v = voiceType();
+    hint.textContent = v.kr + ' · 1차 ' + v.primoLabel + ' (' + v.primoC + ' Hz) / 2차 ' + v.secLabel + ' (' + v.secC + ' Hz). ' + v.hint;
+  }
+  for (const b of document.querySelectorAll('#voiceChips .chip')) {
+    const on = b.dataset.voice === S.voice;
+    b.classList.toggle('is-on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+}
+
+/* ---------------- panel updates (성대·빠사지오·몸통) ---------------- */
+function txt(id, s) {
+  const el = $(id);
+  if (el && el.textContent !== s) el.textContent = s;
+}
+function setBar(id, frac) {
+  const el = $(id);
+  if (el) el.style.width = (clamp(frac, 0, 1) * 100).toFixed(1) + '%';
+}
+function setTone(el, tone) {
+  if (!el) return;
+  el.classList.remove('tone-good', 'tone-warn', 'tone-soft', 'tone-idle');
+  if (tone) el.classList.add('tone-' + tone);
+}
+function hzToPct(f, lo, hi) {
+  return (Math.log(clamp(f, lo, hi) / lo) / Math.log(hi / lo)) * 100;
+}
+
+function updateVoicePanels(ev) {
+  if (!ev) return;
+  const v = ev.voice;
+  /* 성대 신전·내전 */
+  const st = ev.stretch;
+  txt('vfStretch', st == null ? '—' : Math.round(st * 100) + '% · ' + ev.stretchLabel);
+  setBar('vfStretchBar', st == null ? 0 : st);
+  txt('vfThick', st == null ? '—' : (st < 0.3 ? '두껍고 짧음' : st < 0.62 ? '중간' : '얇고 김'));
+  txt('vfAdd', ev.add.label);
+  setBar('vfAddBar', ev.add.add);
+  txt('vfH1H2', ev.add.h1h2 == null ? '—' : (ev.add.h1h2 >= 0 ? '+' : '') + ev.add.h1h2.toFixed(1) + ' dB');
+  txt('vfStatus', ev.add.label === '균형 내전' ? '피열연골이 후방에서 균형 있게 받침' : ev.add.label === '많이 열림(기식/바람)' ? '성문이 덜 닫혀 바람이 섞임' : '성문을 눌러 닫고 있음');
+
+  /* 빠사지오 */
+  const badge = $('pgBadge');
+  txt('pgBadge', ev.badge);
+  setTone(badge, ev.badgeTone);
+  txt('pgZoneText', ev.zone.label + (ev.note !== '—' ? ' · ' + ev.note : ''));
+  txt('pgTongue', ev.tongue.height == null ? '—' : (ev.tongue.front > 0.62 ? '앞' : ev.tongue.front > 0.36 ? '중간' : '뒤') + ' · ' + (ev.tongue.height > 0.62 ? '높음' : ev.tongue.height > 0.36 ? '중간' : '낮음'));
+  txt('pgCover', ev.f1 > 0 && ev.f1f0 > 0 && ev.zone.code >= 1 ? Math.round(ev.f1) + ' Hz · ' + ev.f1f0.toFixed(1) + '×f0' : '—');
+  txt('pgAdd', ev.add.short);
+  txt('pgHint', ev.tongue.msg + ' · ' + ev.resonance);
+  setTone($('pgTongue'), ev.tongue.backed ? 'warn' : 'good');
+
+  /* ladder geometry (log Hz) */
+  const lo = v.f0Lo * 0.8, hi = v.f0Hi * 1.05;
+  const p1 = hzToPct(v.primo[0], lo, hi), p1b = hzToPct(v.primo[1], lo, hi);
+  const p2 = hzToPct(v.sec[0], lo, hi), p2b = hzToPct(v.sec[1], lo, hi);
+  const z1 = $('pgZone1'), z2 = $('pgZone2');
+  if (z1) { z1.style.left = p1.toFixed(1) + '%'; z1.style.width = Math.max(6, p1b - p1).toFixed(1) + '%'; }
+  if (z2) { z2.style.left = p2.toFixed(1) + '%'; z2.style.width = Math.max(6, p2b - p2).toFixed(1) + '%'; }
+  txt('pgZone1Note', v.primoLabel);
+  txt('pgZone2Note', v.secLabel);
+  const mark = $('pgMark');
+  if (mark) {
+    if (ev.f0 > 0) {
+      mark.style.display = 'block';
+      mark.style.left = hzToPct(ev.f0, lo, hi).toFixed(1) + '%';
+      mark.classList.toggle('in-zone', ev.zone.code >= 1);
+    } else {
+      mark.style.display = 'none';
+    }
+  }
+  for (const id of ['pgl0', 'pgl1', 'pgl2', 'pgl3']) {
+    const el = $(id);
+    if (el) el.textContent = id === 'pgl0' ? Math.round(lo) + 'Hz' : id === 'pgl3' ? Math.round(hi) + 'Hz' : '';
+  }
+
+  /* 광대 공명 · 피열근 효율 */
+  txt('resBadge', ev.resonance);
+  setTone($('resBadge'), ev.resonanceTone);
+  txt('resRing', ev.ring == null ? '—' : (ev.ring >= 0 ? '+' : '') + ev.ring.toFixed(1) + ' dB');
+  txt('resRingLabel', ev.ringLabel);
+  txt('resH1H2', ev.add.h1h2 == null ? '—' : (ev.add.h1h2 >= 0 ? '+' : '') + ev.add.h1h2.toFixed(1) + ' dB');
+  txt('resState', ev.resonanceTone === 'good' ? '광대 위로 울림 · 목 힘 없음' : ev.resonanceTone === 'warn' ? '목에 소리가 붙들림' : '울림이 부족함');
+
+  /* 호흡 지지 · 정렬 */
+  const sup = ev.support;
+  txt('supScore', sup ? String(sup.score) : '—');
+  txt('supLabel', sup ? sup.label : '발성 대기');
+  setBar('supBar', sup ? sup.score / 100 : 0);
+  setTone($('supBadge'), sup ? (sup.score >= 70 ? 'good' : sup.score >= 45 ? 'soft' : 'warn') : 'idle');
+  txt('supBadge', sup ? sup.label : '발성 대기');
+  txt('supDetail', sup ? '음량 흔들림 ' + Math.round(sup.cv * 100) + '% · 음정 흔들림 ±' + Math.round(sup.rough) + '¢' : '마이크로 소리를 내면 계산됩니다');
+  txt('alignNote', ev.zone.code >= 2 ? '2차 구간 · 발끝까지 지지선 유지' : ev.zone.code >= 1 ? '1차 구간 · 골반·둔근으로 바닥 지지' : '낮은 구간 · 갈비·횡격막 확장 유지');
+
+  /* body alignment chain */
+  const body = {
+    bodyToe: ev.zone.code >= 2 || (sup && sup.score < 45),
+    bodyAnkle: ev.zone.code >= 2,
+    bodyKnee: ev.zone.code >= 2,
+    bodyPelvis: ev.zone.code >= 1 || (sup && sup.score < 45),
+    bodyAbdo: ev.zone.code >= 1 || (sup && sup.score < 45),
+    bodyDia: true,
+    bodyRib: true,
+    bodyCheek: ev.resonanceTone === 'good',
+  };
+  for (const id in body) {
+    const el = $(id);
+    if (!el) continue;
+    el.classList.toggle('is-on', !!body[id]);
+    el.classList.toggle('is-alert', (id === 'bodyPelvis' || id === 'bodyDia') && sup && sup.score < 45);
+  }
+  const rootEl = $('bodyTongueRoot');
+  if (rootEl) {
+    rootEl.classList.toggle('is-alert', ev.tongue.backed);
+    rootEl.classList.toggle('is-on', !ev.tongue.backed);
+  }
+
+  /* HUD vowel with confidence */
+  const an = S.analysis;
+  const vv = an && an.summary && an.summary.vowel;
+  txt('hudVowel', vv ? (S.mode === 'sim' ? '[설정 ' : '[추정 ') + vv.sym + ']' + (S.mode !== 'sim' && an.summary.vowelConf ? ' ' + Math.round(an.summary.vowelConf * 100) + '%' : '') : '—');
+  txt('sgTongueState', ev.tongue.backed ? '혀·설대 눌림 주의' : '혀·설대 유연하게 뜸');
+  setTone($('sgTongueState'), ev.tongue.backed ? 'warn' : 'good');
+}
+
 /* ---------------- HUD ---------------- */
 let hudTimer = 0;
 function updateHud() {
@@ -2931,10 +3742,12 @@ function tongueWord(sh) {
 let lastT = 0;
 function loop(now) {
   S.loopCount = (S.loopCount || 0) + 1;
-  try {
-    loopFrame(now);
-  } catch (err) {
-    if (!S.loopErr) S.loopErr = String((err && err.stack) || err);
+  if (!S.freeze) {
+    try {
+      loopFrame(now);
+    } catch (err) {
+      if (!S.loopErr) S.loopErr = String((err && err.stack) || err);
+    }
   }
   requestAnimationFrame(loop);
 }
@@ -2959,6 +3772,8 @@ function loopFrame(now) {
   const isSim = S.mode === 'sim';
   const regKey = frameRegister(fr, S.mode, S.sim);
   const reg = REGISTERS[regKey];
+  const ev = evaluateVoice();
+  S.ev = ev;
 
   /* target vocal-tract shape */
   let target;
@@ -2967,9 +3782,10 @@ function loopFrame(now) {
     target = { height: v.height, front: v.front, round: v.round, jaw: v.jaw };
   } else if (fr && fr.f1 > 150 && fr.f2 > 150) {
     const v = nearestVowel(fr.f1, fr.f2);
+    const kk = tractScale();
     target = {
-      height: clamp((800 - fr.f1) / 550, 0.03, 1),
-      front: clamp((fr.f2 - 700) / 1600, 0.03, 1),
+      height: clamp((780 * kk - fr.f1) / (530 * kk), 0.03, 1),
+      front: clamp((fr.f2 - 800 * kk) / (1600 * kk), 0.03, 1),
       round: v.round, jaw: v.jaw,
     };
   } else {
@@ -2994,8 +3810,9 @@ function loopFrame(now) {
   const gsz = fitCanvas(gcv);
   drawGlottis(gcv.getContext('2d'), gsz.w, gsz.h, {
     phase: S.gPhase, t: S.animT, reg: regKey, level, f0: f0vis,
+    stretch: ev.stretch == null ? 0.3 : ev.stretch, add: ev.add.add,
   });
-  const oq = reg.oq;
+  const oq = clamp(reg.oq * (1.14 - 0.32 * ev.add.add), 0.3, 0.97);
   const p = S.gPhase % 1;
   const open01 = p < oq ? 0.5 * (1 - Math.cos((Math.PI * p) / oq)) : 0.5 * (1 + Math.cos((Math.PI * (p - oq)) / (1 - oq)));
 
@@ -3005,7 +3822,7 @@ function loopFrame(now) {
   const shapeV = { ...VOWELS.a, ...S.shape };
   drawSagittal(scv.getContext('2d'), ssz.w, ssz.h, {
     t: S.animT, phase: S.gPhase, level,
-    vowel: shapeV, nasal: isSim && S.sim.nasal, open: open01,
+    vowel: shapeV, nasal: isSim && S.sim.nasal, open: open01, eval: ev,
   });
 
   drawTimeline();
@@ -3017,6 +3834,7 @@ function loopFrame(now) {
     hudTimer = now;
     updateHud();
     updateBadges();
+    updateVoicePanels(ev);
     $('glOpen').textContent = Math.round(oq * 100) + '%';
     $('glHz').textContent = fmtHz(f0vis);
     $('glWave').textContent = open01 > 0.05 ? (level > 0.55 ? '강함' : '보통') : '접촉';
@@ -3059,6 +3877,25 @@ function buildControls() {
     });
     rw.appendChild(b);
   }
+  const vc = $('voiceChips');
+  if (vc) {
+    for (const key of VOICE_ORDER) {
+      const vt = VOICE_TYPES[key];
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip' + (key === S.voice ? ' is-on' : '');
+      b.dataset.voice = key;
+      b.innerHTML = '<span class="ph">' + vt.kr + '</span><small>' + vt.sex + '</small>';
+      b.addEventListener('click', () => {
+        S.voice = key;
+        refreshVoice();
+        updateCalUI();
+        savePrefs();
+        if (S.mode === 'sim') scheduleRegen(false);
+      });
+      vc.appendChild(b);
+    }
+  }
 }
 
 function regChipText(key) {
@@ -3098,6 +3935,32 @@ function attachEvents() {
   $('btnPlay').addEventListener('click', togglePlay);
   const micBtn = $('btnMic');
   if (micBtn) micBtn.addEventListener('click', () => { startMic(); });
+  const calBtn = $('btnCal');
+  if (calBtn) calBtn.addEventListener('click', startCalibration);
+  const calReset = $('btnCalReset');
+  if (calReset) {
+    calReset.addEventListener('click', () => {
+      S.cal.factor = 1;
+      S.cal.locked = false;
+      S.cal.measured = null;
+      refreshVoice();
+      updateCalUI();
+      savePrefs();
+      calStatus('보정을 초기화했습니다 · 성종 기본값으로 돌아갑니다');
+      if (S.mode === 'sim') scheduleRegen(false);
+    });
+  }
+  const calSl = $('calSlider');
+  if (calSl) {
+    calSl.addEventListener('input', (e) => {
+      S.cal.factor = clamp(parseInt(e.target.value, 10) / 100, 0.82, 1.22);
+      S.cal.locked = true;
+      refreshVoice();
+      updateCalUI();
+      savePrefs();
+    });
+    calSl.addEventListener('change', () => { if (S.mode === 'sim') scheduleRegen(false); });
+  }
 
   for (const b of document.querySelectorAll('.speed')) {
     b.addEventListener('click', () => {
@@ -3148,8 +4011,11 @@ function attachEvents() {
 
 /* ---------------- boot ---------------- */
 async function boot() {
+  loadPrefs();
+  refreshVoice();
   buildControls();
   updateSimControls();
+  updateCalUI();
   attachEvents();
   syncTransport();
   requestAnimationFrame(loop);
@@ -3162,6 +4028,10 @@ async function boot() {
     pause,
     summary: () => (S.analysis ? JSON.parse(JSON.stringify(S.analysis.summary)) : null),
     simulate: (patch) => { Object.assign(S.sim, patch || {}); updateSimControls(); return regenerate({ play: false }); },
+    setVoice: (key) => { if (VOICE_TYPES[key]) { S.voice = key; refreshVoice(); updateCalUI(); savePrefs(); } return voiceType().kr; },
+    calibrate: startCalibration,
+    eval: () => { const ev = evaluateVoice(); return JSON.parse(JSON.stringify(ev)); },
+    fit: (f1f2) => fitVowelEnvelope,
     loadWavBase64: async (b64, name) => {
       const bin = atob(b64);
       const arr = new Uint8Array(bin.length);

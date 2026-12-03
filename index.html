@@ -71,6 +71,21 @@
           <div class="ro"><span>진동수</span><b id="glHz">—</b></div>
           <div class="ro"><span>점막파</span><b id="glWave">—</b></div>
         </div>
+        <div class="state-strip" id="vfStatus">피열연골이 후방에서 균형 있게 받침</div>
+        <div class="meter">
+          <div class="mlabel"><span>성대 길이 · 신전</span><b id="vfStretch">—</b></div>
+          <div class="mtrack"><i id="vfStretchBar" class="bar-teal" style="width:0%"></i></div>
+          <div class="mends"><span>짧고 두꺼움</span><span>신전(늘어남)</span></div>
+        </div>
+        <div class="meter">
+          <div class="mlabel"><span>성문 내전 · 개방</span><b id="vfAdd">—</b></div>
+          <div class="mtrack"><i id="vfAddBar" class="bar-rose" style="width:0%"></i></div>
+          <div class="mends"><span>많이 열림</span><span>균형</span><span>좁혀짐</span></div>
+        </div>
+        <div class="readout-row two">
+          <div class="ro"><span>성대 두께</span><b id="vfThick">—</b></div>
+          <div class="ro"><span>H1−H2</span><b id="vfH1H2">—</b></div>
+        </div>
       </section>
 
       <!-- ================= SAGITTAL ================= -->
@@ -94,9 +109,46 @@
           <div class="ro"><span>연구개</span><b id="sgVelum">—</b></div>
           <div class="ro"><span>성도 길이</span><b id="sgLength">—</b></div>
         </div>
+        <div class="state-strip" id="sgTongueState">혀·설대 유연하게 뜸</div>
       </section>
 
-      <!-- ================= TIMELINE ================= -->
+      <!-- ================= PASSAGGIO ================= -->
+      <section class="card" id="passaggioCard">
+        <header class="card-head">
+          <div>
+            <h2>빠사지오 모니터</h2>
+            <p>성구 경계 · 혀 위치 · 커버링 판정</p>
+          </div>
+          <span class="badge" id="pgBadge">발성 대기</span>
+        </header>
+        <div class="pg-ladder" id="pgLadder" aria-label="빠사지오 구간 지도">
+          <div class="pg-track"></div>
+          <div class="pg-zone p1" id="pgZone1"><span>1차</span><em id="pgZone1Note">Bb3</em></div>
+          <div class="pg-zone p2" id="pgZone2"><span>2차</span><em id="pgZone2Note">Eb4</em></div>
+          <div class="pg-mark" id="pgMark"></div>
+          <div class="pg-scale"><span id="pgl0">90Hz</span><span id="pgl1"></span><span id="pgl2"></span><span id="pgl3">700Hz</span></div>
+        </div>
+        <div class="readout-row four">
+          <div class="ro"><span>지금 구간</span><b id="pgZoneText">—</b></div>
+          <div class="ro"><span>혀 위치</span><b id="pgTongue">—</b></div>
+          <div class="ro"><span>F1 제어(커버링)</span><b id="pgCover">—</b></div>
+          <div class="ro"><span>성문 상태</span><b id="pgAdd">—</b></div>
+        </div>
+        <p class="fine" id="pgHint">혀·설대 유연하게 떠 있음 · 광대 위 호흡 지탱</p>
+        <div class="res-block">
+          <div class="res-head">
+            <span class="res-title">광대 공명 · 피열근 효율</span>
+            <span class="badge tone-idle" id="resBadge">—</span>
+          </div>
+          <div class="res-metrics">
+            <div><span>2.5–3.5kHz 울림</span><b id="resRing">—</b><em id="resRingLabel">—</em></div>
+            <div><span>H1−H2</span><b id="resH1H2">—</b></div>
+            <div><span>판정</span><b id="resState">—</b></div>
+          </div>
+        </div>
+      </section>
+
+
       <section class="card" id="timelineCard">
         <header class="card-head">
           <div>
@@ -144,6 +196,28 @@
     </div>
 
     <div class="col-right">
+
+      <!-- ================= VOICE TYPE / CALIBRATION ================= -->
+      <section class="card" id="voiceCard">
+        <header class="card-head">
+          <div>
+            <h2>성종 · 내 목소리 기준</h2>
+            <p>성종에 맞춰 모음 목표와 빠사지오 경계를 바꿉니다</p>
+          </div>
+          <span class="badge ghost" id="calRead">×1.00 · 기본</span>
+        </header>
+        <div class="chips" id="voiceChips"></div>
+        <p class="hint" id="voiceHint">바리톤 · 1차 Bb3 (233 Hz) / 2차 Eb4 (311 Hz)</p>
+        <div class="cal-row">
+          <button class="btn quiet cal-btn" id="btnCal">내 기준 [아] 보정 (1초)</button>
+          <button class="link-btn" id="btnCalReset">초기화</button>
+        </div>
+        <div class="cal-slider-row">
+          <span>성도 길이</span>
+          <input id="calSlider" class="range slim" type="range" min="82" max="122" step="1" value="100" aria-label="성도 길이 보정">
+        </div>
+        <p class="cal-status" id="calStatus">마이크를 켜고 [아]로 1초 부르면 내 성도 기준에 맞춥니다</p>
+      </section>
 
       <!-- ================= SIMULATOR ================= -->
       <section class="card" id="simCard">
@@ -223,6 +297,94 @@
         <p class="fine">가수·발성 연습용 시각화입니다. 의학적 진단이 아닙니다.</p>
       </section>
 
+      <!-- ================= BODY ALIGNMENT / SUPPORT ================= -->
+      <section class="card" id="coreCard">
+        <header class="card-head">
+          <div>
+            <h2>호흡 지지 · 코어 &amp; 둔근 가이드</h2>
+            <p>몸의 정렬과 지지선 · 음향 안정도는 마이크 실측</p>
+          </div>
+          <span class="badge" id="supBadge">발성 대기</span>
+        </header>
+        <div class="body-wrap">
+          <svg class="body-fig" viewBox="0 0 200 448" role="img" aria-label="전신 정렬과 지지선 가이드">
+            <defs>
+              <linearGradient id="bodySkin" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="rgba(130,200,215,0.30)"/>
+                <stop offset="1" stop-color="rgba(80,150,170,0.14)"/>
+              </linearGradient>
+            </defs>
+            <!-- silk silhouette: head, neck, torso, legs -->
+            <ellipse class="body-skin" cx="100" cy="40" rx="16" ry="20"/>
+            <circle class="body-eye" cx="93.5" cy="37" r="1.4"/>
+            <circle class="body-eye" cx="106.5" cy="37" r="1.4"/>
+            <rect class="body-skin" x="92" y="56" width="16" height="20" rx="6"/>
+            <path class="body-skin" d="M92 72 C76 74 62 82 58 96 C50 118 48 146 52 172 L56 206 C54 222 50 236 48 248 L58 266 C68 274 84 278 100 278 C116 278 132 274 142 266 L152 248 C150 236 146 222 144 206 L148 172 C152 146 150 118 142 96 C138 82 124 74 108 72 Z"/>
+            <path class="body-skin" d="M64 264 C60 292 62 314 68 330 L80 330 C84 312 84 290 86 268 Z"/>
+            <path class="body-skin" d="M136 264 C140 292 138 314 132 330 L120 330 C116 312 116 290 114 268 Z"/>
+            <path class="body-skin" d="M68 332 C66 360 68 384 71 400 L80 400 C82 382 82 356 80 332 Z"/>
+            <path class="body-skin" d="M132 332 C134 360 132 384 129 400 L120 400 C118 382 118 356 120 332 Z"/>
+            <ellipse class="body-skin" cx="74" cy="405" rx="9" ry="4.5"/>
+            <ellipse class="body-skin" cx="126" cy="405" rx="9" ry="4.5"/>
+            <!-- zones -->
+            <g class="bz" id="bodyCheek">
+              <path d="M84 46 Q100 56 116 46"/>
+            </g>
+            <g class="bz" id="bodyTongueRoot">
+              <ellipse cx="100" cy="70" rx="8" ry="4"/>
+            </g>
+            <g class="bz" id="bodyRib">
+              <path d="M56 100 C50 118 49 144 53 170 L147 170 C151 144 150 118 144 100 C130 108 116 112 100 112 C84 112 70 108 56 100 Z"/>
+              <path d="M56 132 C72 140 86 143 100 143 C114 143 128 140 144 132"/>
+            </g>
+            <g class="bz" id="bodyDia">
+              <path d="M54 172 C66 190 82 199 100 199 C118 199 134 190 146 172 C132 181 116 185 100 185 C84 185 68 181 54 172 Z"/>
+            </g>
+            <g class="bz" id="bodyAbdo">
+              <rect x="64" y="192" width="72" height="40" rx="16"/>
+            </g>
+            <g class="bz" id="bodyPelvis">
+              <path d="M56 236 C54 252 62 264 74 270 C82 274 91 276 100 276 C109 276 118 274 126 270 C138 264 146 252 144 236 C132 244 116 248 100 248 C84 248 68 244 56 236 Z"/>
+            </g>
+            <g class="bz" id="bodyKnee">
+              <ellipse cx="74" cy="331" rx="7" ry="5"/><ellipse cx="126" cy="331" rx="7" ry="5"/>
+            </g>
+            <g class="bz" id="bodyAnkle">
+              <ellipse cx="75" cy="398" rx="6" ry="4.5"/><ellipse cx="125" cy="398" rx="6" ry="4.5"/>
+            </g>
+            <g class="bz" id="bodyToe">
+              <ellipse cx="66" cy="408" rx="6" ry="4"/><ellipse cx="134" cy="408" rx="6" ry="4"/>
+            </g>
+            <!-- support line -->
+            <path class="body-line" d="M66 408 L75 398 L74 331 L100 250 L100 185 L100 112" stroke-dasharray="3 3"/>
+            <text class="body-label" x="136" y="46">광대</text>
+            <text class="body-label" x="2" y="176">횡격막</text>
+            <text class="body-label" x="2" y="212">코어</text>
+            <text class="body-label" x="2" y="254">골반·둔근</text>
+            <text class="body-label" x="2" y="332">무릎</text>
+            <text class="body-label" x="2" y="398">발목</text>
+            <text class="body-label" x="2" y="416">발끝</text>
+          </svg>
+          <div class="body-info">
+            <div class="sup-head">
+              <span>음향 지지 안정도</span>
+              <b id="supScore">—</b>
+              <em id="supLabel">발성 대기</em>
+            </div>
+            <div class="mtrack"><i id="supBar" class="bar-teal" style="width:0%"></i></div>
+            <p class="sup-detail" id="supDetail">마이크로 소리를 내면 계산됩니다</p>
+            <ul class="core-list">
+              <li><b>횡격막·늑간</b><span>수축·쥐어짜기가 아니라 늑골이 옆으로 열린 상태를 이완으로 유지합니다.</span></li>
+              <li><b>하복부 코어(아포지오)</b><span>배로 밀어내지 말고, 확장된 상태에서 천천히 버티는 탄성.</span></li>
+              <li><b>엉덩이·골반 바닥</b><span>힘을 조이지 않은 채 바닥을 지탱하는 받침.</span></li>
+              <li><b>발끝→무릎→골반</b><span>엄지발가락·앞꿈치 접지, 발목 유연, 무릎은 잠그지 않고, 골반이 바닥을 지지합니다.</span></li>
+            </ul>
+            <p class="sup-note" id="alignNote">낮은 구간 · 갈비·횡격막 확장 유지</p>
+          </div>
+        </div>
+        <p class="fine">마이크는 소리의 안정도(호흡 지지)를 측정하고, 코어·둔근은 음역·빠사지오에 맞춘 실시간 체크 가이드입니다.</p>
+      </section>
+
       <!-- ================= REPORT ================= -->
       <section class="card" id="reportCard">
         <header class="card-head">
@@ -240,6 +402,7 @@
           <div><span>성도 길이 추정</span><b id="rpVtl">—</b></div>
           <div><span>주기 안정도</span><b id="rpJitter">—</b></div>
           <div><span>성구 지표 H1−H2</span><b id="rpH1H2">—</b></div>
+          <div><span>광대 울림(2.5–3.5k)</span><b id="rpRing">—</b></div>
           <div><span>발성 길이</span><b id="rpDur">—</b></div>
         </div>
         <div class="range-wrap">
@@ -257,7 +420,11 @@
       <p><b>실시간 마이크</b>는 브라우저에서 마이크 권한을 허용했을 때만 켜집니다. 미니앱 화면에서는 보안상 마이크가 막혀 있어 녹음 파일과 시뮬레이터로 동작하고, 웹 링크로 열면 실시간으로 볼 수 있습니다.</p>
       <p><b>성대 뷰</b>는 후두경으로 성대를 위에서 내려다본 모습입니다. 실제 진동은 1초에 수백 번이라 눈으로 볼 수 없어, 스트로보스코프처럼 아주 느린 슬로모션으로 그립니다. 성대 가운데 어두운 틈이 <b>성문</b>이고, 그 틈이 열렸다 닫히는 정도가 성구마다 다릅니다.</p>
       <p><b>성도 단면</b>은 머리를 옆에서 잘라 본 그림입니다. 성대에서 난 소리가 인두·구강·비강을 지나며 공명하고, 그 형태가 모음과 음색을 만듭니다. 혀의 높낮이와 앞뒤, 입술 모양, 연구개(비강 문)가 함께 바뀝니다.</p>
-      <p><b>포먼트</b>는 성도의 공명 주파수입니다. F1은 혀의 높이, F2는 혀의 앞뒤 위치와 관련되어 모음 사각도를 이룹니다. <b>비브라토</b>는 음높이가 초당 몇 번, 몇 센트 흔들리는지로 잽니다. 센트는 반음의 1/100입니다.</p>
+      <p><b>포먼트</b>는 성도의 공명 주파수입니다. F1은 혀의 높이, F2는 혀의 앞뒤 위치와 관련되어 모음 사각도를 이룹니다. 모음 판정은 지금 스펙트럼의 포락선 모양을 다섯 기준 모음과 비교하고, 성도 길이를 함께 맞춰(성종·내 기준 보정) 계산합니다. <b>비브라토</b>는 음높이가 초당 몇 번, 몇 센트 흔들리는지로 잽니다. 센트는 반음의 1/100입니다.</p>
+      <p><b>성대 신전·내전</b>: 음이 올라가면 갑상연골이 기울어 성대가 길고 얇게 늘어납니다. 성문 내전은 H1−H2(1·2번 배음의 높이 차)와 배음의 맑기로 봅니다. H1−H2가 크면 성문이 덜 닫혀 바람이 섞이고, 아주 작으면 눌러 닫은 소리입니다.</p>
+      <p><b>빠사지오</b>: 성구가 바뀌는 경계입니다. 성종마다 1차·2차 지점이 다릅니다. 경계에서 음높이가 올라갈 때 F1이 성대 진동수의 약 3배 안쪽에 머물면 커버링이 된 것이고, 같이 올라가면 소리를 밀어 올리는(yelling) 쪽입니다.</p>
+      <p><b>광대 공명·피열근 효율</b>: 2.5–3.5kHz의 울림(가수 포먼트 대역)과 H1−H2가 함께 좋으면 광대 위로 소리가 열리고 성문은 과압 없이 균형 잡힌 상태입니다. 울림이 약한데 H1−H2가 아주 낮으면 목에 소리가 붙들린 신호로 읽습니다.</p>
+      <p><b>호흡 지지(아포지오)</b>: 마이크는 음량·음정의 안정도로 호흡 지지를 추정합니다. <b>코어·둔근·발끝 정렬은 마이크로 측정할 수 없습니다.</b> 그림의 하이라이트는 음역과 빠사지오에 맞춘 체크 가이드이지 근육 긴장 측정치가 아닙니다. 횡격막은 수축·쥐어짜기가 아니라 확장을 이완으로 유지하고, 하복부는 밀어내지 않으며, 엄지발가락·발목·무릎·골반이 하나의 지지선을 이룹니다.</p>
       <p>고음으로 갈수록 성대는 얇아지고 성문이 더 오래 열리며, 성도는 짧아진 듯 공명이 올라갑니다. 슬라이더로 C6까지 올려 보세요.</p>
     </div>
   </details>
