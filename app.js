@@ -5728,6 +5728,8 @@ const CAM = {
   status: 'off',        /* off | starting | live | denied | blocked | notfound | fail | unsupported */
   stream: null, lm: null, model: 'none', modelErr: '',
   raf: 0, lastDetect: 0, lastDraw: 0,
+  loopT: 0, took: 0, gap: 0, iters: 0, slow: false, slowRun: 0, fastRun: 0,
+  drawAt: 0, cvSize: null, cvDirty: true, ro: null,
   sm: null, raw: null, lastLm: null, smAt: 0,
   faceAt: 0, lostAt: 0, frames: 0, bad: 0,
   fps: 0, fpsN: 0, fpsT: 0,
@@ -5780,8 +5782,8 @@ function camPaint() {
     live.classList.toggle('warn', on && CAM.model !== 'ready');
     live.classList.toggle('err', !on && CAM.status !== 'off');
   }
-  txt('camLiveTxt', !on ? '꺼짐' : (CAM.model === 'ready' ? (CAM.faceAt && performance.now() - CAM.faceAt < 600 ? '얼굴 인식' : '얼굴 찾는 중') : CAM.model === 'error' ? '영상만' : '준비 중'));
-  txt('camFps', on && CAM.fps ? CAM.fps + ' fps' : '');
+  txt('camLiveTxt', !on ? '꺼짐' : (CAM.model === 'ready' ? (CAM.faceAt && performance.now() - CAM.faceAt < 600 ? '점·점선 추적 중' : '얼굴 찾는 중') : CAM.model === 'error' ? '영상만' : '준비 중'));
+  txt('camFps', on && CAM.fps ? CAM.fps + ' fps' + (CAM.slow ? ' · 간격 ' + (CAM.gap || 350) + 'ms' : '') : '');
   const btns = [$('btnCam'), $('btnCamTop')];
   for (const b of btns) {
     if (!b) continue;
@@ -5902,7 +5904,8 @@ async function camLoadModel() {
 /* 카메라를 여는 제약 — 기기가 거절하면 아래 순서로 점점 단순하게 재시도한다.
    OverconstrainedError나 기기별 제약 오류만으로 바로 포기하지 않는다. */
 const CAM_TRIES = [
-  { tag: '전면 640×480', video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } } },
+  /* 480×360부터: 모바일에서 추론 면적이 절반이라 CPU 폴백이어도 한 프레임이 훨씬 빠르다 */
+  { tag: '전면 480×360', video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { ideal: 24, max: 30 } } },
   { tag: '전면 기본', video: { facingMode: 'user' } },
   { tag: '기본 카메라', video: true },
 ];
@@ -6048,14 +6051,27 @@ async function camStart() {
   camPaint();
   const base = CAM.baseline ? '내 기준점과 비교 중 · 카메라 거리와 상관없이 같은 비율로 잽니다' : '2초 기준점을 저장하면 내 몸에 맞춰 비교합니다';
   camNote(opened.step === 0 ? base : base + ' · 이 기기는 ' + opened.tag + ' 설정으로 열었어요');
-  camLoop(performance.now());
+  /* 추론 루프 — rAF 연속 호출 대신 '한 번 추론 → 양보 → 다시 추론'으로 끊어
+     그 사이에 터치·클릭·오디오 분석·화면 그리기가 반드시 돈다 */
+  CAM.took = 0; CAM.gap = 0; CAM.iters = 0;
+  CAM.slow = false; CAM.slowRun = 0; CAM.fastRun = 0;
+  clearTimeout(CAM.loopT);
+  camLoopNext(0);
+  /* 오버레이 그리기는 추론과 분리 — 초당 12장이면 점·점선·게이지가 충분히 살아 움직인다 */
   clearInterval(CAM.drawTimer);
-  CAM.drawTimer = setInterval(() => { if (CAM.on) { try { camDraw(); } catch (e) { /* ignore */ } } }, 66);
+  CAM.drawTimer = setInterval(() => {
+    if (!CAM.on || document.hidden) return;
+    const t = performance.now();
+    if (t - (CAM.drawAt || 0) < 70) return;
+    CAM.drawAt = t;
+    try { camDraw(); } catch (e) { /* ignore */ }
+  }, 80);
   camLoadModel();
 }
 
 function camStop() {
   if (CAM.raf) { cancelAnimationFrame(CAM.raf); CAM.raf = 0; }
+  clearTimeout(CAM.loopT); CAM.loopT = 0;
   clearInterval(CAM.drawTimer); CAM.drawTimer = 0;
   if (CAM.stream) {
     try { CAM.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); } catch (e) { /* ignore */ }
@@ -6077,17 +6093,43 @@ function camToggle() {
   if (CAM.on) camStop(); else camStart();
 }
 
+/* 다음 추론 예약 — setTimeout으로 끊어 그 사이 메인 스레드가 숨 쉬게 한다.
+   rAF 연속 호출은 추론이 100~300ms 걸리는 기기에서 다음 프레임이 곧바로 이어져
+   메인 스레드를 100% 점유했고, 터치·클릭·오디오 분석이 같이 멈췄다. */
+function camLoopNext(ms) {
+  clearTimeout(CAM.loopT);
+  CAM.loopT = setTimeout(() => { CAM.loopT = 0; camLoop(performance.now()); }, Math.max(0, Math.round(ms || 0)));
+}
+
 function camLoop(now) {
   if (!CAM.on) return;
   const v = $('camVideo');
-  if (v && v.readyState >= 2) {
-    if (!CAM.paused && now - CAM.lastDetect >= 66) {
-      CAM.lastDetect = now;
-      camFpsTick(now);
-      camDetect(now);
-    }
+  if (!v || v.readyState < 2) { camLoopNext(120); return; }
+  if (CAM.paused) { camLoopNext(200); return; }
+  if (!CAM.lm) { camLoopNext(180); return; }
+  const t0 = performance.now();
+  camFpsTick(t0);
+  camDetect(t0);
+  const took = performance.now() - t0;
+  CAM.took = took;
+  CAM.iters = (CAM.iters || 0) + 1;
+
+  /* 저사양·CPU 폴백: 한 추론이 450ms를 넘는 기기가 2회 연속이면 간격을 350ms로 늘린다 */
+  if (took >= 450) { CAM.slowRun = (CAM.slowRun || 0) + 1; CAM.fastRun = 0; }
+  else if (took < 200) { CAM.fastRun = (CAM.fastRun || 0) + 1; CAM.slowRun = 0; }
+  else { CAM.slowRun = 0; CAM.fastRun = 0; }
+  if (!CAM.slow && CAM.slowRun >= 2) {
+    CAM.slow = true;
+    camNote('이 기기는 얼굴 분석이 느려 추론 간격을 350ms로 늘렸어요 · 버튼·소리 분석은 그대로 움직입니다');
+    camPaint();
+  } else if (CAM.slow && CAM.fastRun >= 6) {
+    CAM.slow = false;
+    camNote('얼굴 분석이 다시 빨라져 추론 간격을 원래대로 돌렸어요');
+    camPaint();
   }
-  CAM.raf = requestAnimationFrame(camLoop);
+  const gap = CAM.slow ? 350 : Math.max(90, Math.min(320, took * 1.5));
+  CAM.gap = Math.round(gap);
+  camLoopNext(gap);
 }
 
 function camDetect(now) {
@@ -6208,9 +6250,10 @@ function camAdvice() {
     };
   }
   if (held('mouth')) {
+    const t = camMouthTarget();
     return {
       key: 'cam-mouth', level: 'caution', badge: '입 모양',
-      advice: '입이 가로로 퍼졌어요 (가로 +' + Math.round(d.mouthPct) + '%) → 세로 공간을 조금 더 열어 보세요',
+      advice: '입이 가로로 퍼졌어요 (가로 +' + Math.round(d.mouthPct) + '%, 세로/가로 ' + (CAM.sm ? CAM.sm.mouthRatio.toFixed(2) : '—') + ' / 권장 ' + t.toFixed(2) + '↑) → 점선 목표선까지 세로 공간을 조금 더 열어 보세요',
     };
   }
   if (held('cheek')) {
@@ -6277,11 +6320,17 @@ function camFinishBaseline() {
 function camDraw() {
   const cv = $('camOverlay');
   if (!cv) return;
-  const sz = fitCanvas(cv);
+  if (!CAM.ro && typeof ResizeObserver === 'function') {
+    CAM.ro = new ResizeObserver(() => { CAM.cvSize = null; CAM.cvDirty = true; });
+    try { CAM.ro.observe(cv); } catch (e) { /* ignore */ }
+  }
+  if (!CAM.cvSize || CAM.cvDirty) { CAM.cvSize = fitCanvas(cv); CAM.cvDirty = false; }
+  const sz = CAM.cvSize;
   const g = cv.getContext('2d');
+  if (!g) return;
   g.clearRect(0, 0, sz.w, sz.h);
   const v = $('camVideo');
-  if (!CAM.on || !v || v.readyState < 2) return;
+  if (!CAM.on || !v || v.readyState < 2) { CAM.rect = null; return; }
   const vw = v.videoWidth || 640, vh = v.videoHeight || 480;
   const sc = Math.min(sz.w / vw, sz.h / vh);
   const dw = vw * sc, dh = vh * sc;
@@ -6289,78 +6338,204 @@ function camDraw() {
   CAM.rect = { ox, oy, dw, dh };
   if (!CAM.lastLm) return;
   paintFace(g, (p) => ({ x: ox + (CAM.mirror ? 1 - p.x : p.x) * dw, y: oy + p.y * dh }), CAM.lastLm, {
-    flags: CAM.flag, delta: CAM.delta, w: sz.w, h: sz.h, s: dw / vw,
+    flags: CAM.flag, delta: CAM.delta, w: sz.w, h: sz.h,
+    ratio: CAM.sm && CAM.sm.mouthRatio > 0 ? CAM.sm.mouthRatio : null,
+    target: camMouthTarget(),
   });
 }
 
-/* 랜드마크 오버레이 — 영상과 녹화 합성에서 같이 쓴다 */
+/* 권장 입 벌림(세로/가로 비율) — 지금 모음의 개구도(jaw)와 발성 스타일에서 뽑는다 */
+function camMouthTarget() {
+  let key = S.mode === 'sim' ? S.sim.vowel : 'a';
+  try {
+    const sym = alertVowelSym();
+    if (sym) {
+      for (const k in VOWELS) { if (VOWELS[k].sym === sym) { key = k; break; } }
+    }
+  } catch (e) { /* ignore */ }
+  const jaw = (VOWELS[key] || VOWELS.a).jaw;
+  const add = S.style === 'belting' ? 0.05 : 0;
+  return clamp(0.10 + 0.42 * jaw + add, 0.16, 0.72);
+}
+
+/* 랜드마크 오버레이 — 영상과 녹화 합성에서 같이 쓴다.
+   점(dot)·점선(dashed) 위주로 그려 무엇을 추적·분석 중인지 한눈에 보이게 한다. */
 function paintFace(g, map, lm, o) {
   if (!lm || lm.length < 468) return;
   const flags = (o && o.flags) || {};
-  const s = (o && o.s) || 1;
-  const lp = (flags.mouth ? 'rgba(251,191,36,.95)' : 'rgba(94,234,212,.92)');
-  const inner = 'rgba(251,113,133,.85)';
-  const cheekCol = flags.cheek ? 'rgba(251,191,36,.95)' : 'rgba(94,234,212,.85)';
+  const W = (o && o.w) || 0, H = (o && o.h) || 0;
+  /* 화면상 눈 사이 거리를 기준 척도로 — 어떤 화면 크기에서도 같은 굵기로 보인다 */
+  const eyeL = map(lm[FM.LM.eyeOuterL]), eyeR = map(lm[FM.LM.eyeOuterR]);
+  const u = clamp(Math.hypot(eyeR.x - eyeL.x, eyeR.y - eyeL.y) / 30, 0.5, 10);
+  const px = (n) => n * u;
+  const mouthHot = !!flags.mouth;
+  const cheekHot = !!flags.cheek;
+  const lipCol = mouthHot ? 'rgba(251,191,36,.95)' : 'rgba(94,234,212,.92)';
+  const innerCol = 'rgba(251,113,133,.8)';
+  const cheekCol = cheekHot ? 'rgba(251,191,36,.95)' : 'rgba(94,234,212,.9)';
   const axisCol = flags.pitch ? 'rgba(251,191,36,.95)' : 'rgba(190,225,240,.7)';
 
-  /* 입술 윤곽 */
   g.lineJoin = 'round';
   g.lineCap = 'round';
+
+  /* ── 광대·윗볼: 눈 밑 기준 점선 + 포커스 링 + 리프팅 화살표 ── */
+  const uL = map(lm[FM.LM.underEyeL]), uR = map(lm[FM.LM.underEyeR]);
+  const cheekPts = [
+    { c: map(lm[FM.LM.cheekL]), r: 4.4 }, { c: map(lm[FM.LM.cheekR]), r: 4.4 },
+    { c: map(lm[FM.LM.cheekboneL]), r: 3.4 }, { c: map(lm[FM.LM.cheekboneR]), r: 3.4 },
+  ];
+  const minX = Math.min(cheekPts[0].c.x, cheekPts[1].c.x, cheekPts[2].c.x, cheekPts[3].c.x);
+  const maxX = Math.max(cheekPts[0].c.x, cheekPts[1].c.x, cheekPts[2].c.x, cheekPts[3].c.x);
+  const refY = (uL.y + uR.y) / 2;
+
+  g.setLineDash([px(3.2), px(3.4)]);
+  g.strokeStyle = 'rgba(160,200,220,.62)';
+  g.lineWidth = px(1);
+  g.beginPath(); g.moveTo(minX - px(5), refY); g.lineTo(maxX + px(5), refY); g.stroke();
+  g.setLineDash([]);
+
+  for (const p of cheekPts) {
+    const c = p.c;
+    g.setLineDash([px(2.2), px(2.2)]);
+    g.strokeStyle = cheekCol;
+    g.lineWidth = px(1.1);
+    g.beginPath(); g.moveTo(c.x, c.y - px(1.2)); g.lineTo(c.x, refY + px(1.8)); g.stroke();
+    g.setLineDash([]);
+    const ah = px(3.4);
+    g.beginPath();
+    g.moveTo(c.x, refY);
+    g.lineTo(c.x - ah, refY + ah * 1.3);
+    g.lineTo(c.x + ah, refY + ah * 1.3);
+    g.closePath();
+    g.fillStyle = cheekCol; g.fill();
+    g.beginPath(); g.arc(c.x, c.y, p.r * u, 0, TAU);
+    g.strokeStyle = cheekCol; g.lineWidth = px(1.2); g.stroke();
+    g.beginPath(); g.arc(c.x, c.y, px(1.5), 0, TAU);
+    g.fillStyle = '#f8feff'; g.fill();
+  }
+
+  /* ── 입: 점선 윤곽 + 또렷한 점(상·하순 중심·입꼬리) ── */
+  g.setLineDash([px(2.8), px(2.4)]);
   for (const [a, b] of FM.EDGES) {
     const p = lm[a], q = lm[b];
     if (!p || !q) continue;
     const A = map(p), B = map(q);
     const isInner = FM.LIP_INNER.indexOf(a) >= 0 && FM.LIP_INNER.indexOf(b) >= 0;
-    g.strokeStyle = isInner ? inner : lp;
-    g.lineWidth = (isInner ? 1.1 : 1.7) * Math.max(0.75, s * 640);
+    g.strokeStyle = isInner ? innerCol : lipCol;
+    g.lineWidth = px(isInner ? 1 : 1.7);
+    g.beginPath(); g.moveTo(A.x, A.y); g.lineTo(B.x, B.y); g.stroke();
+  }
+  g.setLineDash([]);
+
+  const lipUp = map(lm[FM.LM.lipUp]), lipLow = map(lm[FM.LM.lipLow]);
+  const cL = map(lm[FM.LM.cornerL]), cR = map(lm[FM.LM.cornerR]);
+  const dot = (p, r, col) => {
+    g.beginPath(); g.arc(p.x, p.y, px(r), 0, TAU);
+    g.fillStyle = 'rgba(5,18,26,.9)'; g.fill();
+    g.beginPath(); g.arc(p.x, p.y, px(r) * 0.6, 0, TAU);
+    g.fillStyle = col; g.fill();
+  };
+  dot(cL, 3.4, lipCol); dot(cR, 3.4, lipCol);
+  dot(lipUp, 3.8, lipCol); dot(lipLow, 3.8, lipCol);
+
+  /* ── 목표 입 벌림: 점선 목표 타원 + 세로 열림 게이지 ── */
+  const mw = Math.hypot(cR.x - cL.x, cR.y - cL.y);
+  const cur = (o && isFinite(o.ratio) && o.ratio > 0)
+    ? o.ratio
+    : (Math.hypot(lipUp.x - lipLow.x, lipUp.y - lipLow.y) / Math.max(1, mw));
+  const target = (o && isFinite(o.target) && o.target > 0) ? o.target : 0.5;
+  const ok = cur >= target * 0.95;
+  const guideCol = ok ? 'rgba(52,211,153,.95)' : 'rgba(251,146,60,.95)';
+  const cx = (lipUp.x + lipLow.x) / 2, cy = (lipUp.y + lipLow.y) / 2;
+  const rx = Math.max(px(6), mw / 2);
+  const ry = Math.max(px(2.5), (target * mw) / 2);
+
+  g.setLineDash([px(3.6), px(3)]);
+  g.lineWidth = px(1.7);
+  g.strokeStyle = guideCol;
+  g.beginPath(); g.ellipse(cx, cy, rx, ry, 0, 0, TAU); g.stroke();
+  g.setLineDash([]);
+  /* 지금 벌어진 세로 길이 — 점선 타원(권장)에 닿는지 바로 보인다 */
+  g.lineWidth = px(1.6);
+  g.beginPath(); g.moveTo(cx, lipUp.y); g.lineTo(cx, lipLow.y); g.stroke();
+  g.setLineDash([px(3.6), px(3)]);
+  /* 목표 높이 눈금 — 입꼬리 바깥쪽에 짧게 */
+  g.lineWidth = px(1.1);
+  for (const s of [-1, 1]) {
     g.beginPath();
-    g.moveTo(A.x, A.y);
-    g.lineTo(B.x, B.y);
+    g.moveTo(cx + s * (rx + px(1)), cy + s * 0 - ry);
+    g.lineTo(cx + s * (rx + px(5)), cy - ry);
+    g.moveTo(cx + s * (rx + px(1)), cy + ry);
+    g.lineTo(cx + s * (rx + px(5)), cy + ry);
     g.stroke();
   }
-
-  /* 눈 아래 기준선 */
-  const uL = map(lm[FM.LM.underEyeL]), uR = map(lm[FM.LM.underEyeR]);
-  g.setLineDash([3 * Math.max(0.8, s * 640), 4 * Math.max(0.8, s * 640)]);
-  g.strokeStyle = 'rgba(160,200,220,.55)';
-  g.lineWidth = 1 * Math.max(0.8, s * 640);
-  g.beginPath(); g.moveTo(uL.x, uL.y); g.lineTo(uR.x, uR.y); g.stroke();
   g.setLineDash([]);
 
-  /* 광대 포인트 + 눈 아래까지의 리프팅 화살표 */
-  const pairs = [[FM.LM.cheekL, FM.LM.underEyeL, 50], [FM.LM.cheekR, FM.LM.underEyeR, 50]];
-  const bones = [[FM.LM.cheekboneL, FM.LM.underEyeL, 116], [FM.LM.cheekboneR, FM.LM.underEyeR, 116]];
-  for (const [ci, ui] of [...pairs, ...bones]) {
-    const c = map(lm[ci]), u = map(lm[ui]);
-    g.strokeStyle = cheekCol;
-    g.lineWidth = 1.4 * Math.max(0.8, s * 640);
-    g.beginPath(); g.moveTo(c.x, c.y); g.lineTo(c.x, u.y); g.stroke();
-    /* 화살촉(위쪽 = 리프팅 방향) */
-    const ah = 4 * Math.max(0.8, s * 640);
-    g.beginPath(); g.moveTo(c.x, u.y); g.lineTo(c.x - ah, u.y + ah * 1.3); g.lineTo(c.x + ah, u.y + ah * 1.3); g.closePath();
-    g.fillStyle = cheekCol; g.fill();
-    g.beginPath(); g.arc(c.x, c.y, (ci === FM.LM.cheekL || ci === FM.LM.cheekR ? 2.6 : 2.2) * Math.max(0.8, s * 640), 0, TAU); g.fill();
-  }
+  /* 세로 게이지 — 입 크기에 맞춰 작게, 광대 링을 비켜 세우고 화면 밖으로 넘치지 않게 */
+  const fnt = clamp(Math.round(mw * 0.21), 7, 11);
+  const gw = clamp(Math.round(fnt * 0.7), 5, 9);
+  const gh = clamp(mw * 1.55, 30, 96);
+  const labW = fnt * 4.6;
+  const cheekEdge = Math.max(cheekPts[0].c.x, cheekPts[1].c.x) + px(4.4) + px(5);
+  let gx = Math.max(Math.max(cL.x, cR.x) + px(12), cheekEdge);
+  if (W && gx + gw + labW > W - 4) gx = Math.max(4, minX - px(12) - gw - labW);
+  const gy = clamp(cy - gh / 2, fnt + 12, Math.max(fnt + 12, (H || 200) - gh - 6));
+  const fr = (v) => clamp(v / 0.8, 0, 1);
 
-  /* 고개 축: 이마 → 코끝 → 턱끝 + 수직 기준선 */
+  g.fillStyle = 'rgba(3,10,16,.72)';
+  g.fillRect(gx, gy, gw, gh);
+  g.strokeStyle = 'rgba(176,208,226,.55)';
+  g.lineWidth = 1;
+  g.strokeRect(gx + 0.5, gy + 0.5, gw - 1, gh - 1);
+  const fh = gh * fr(cur);
+  g.fillStyle = ok ? 'rgba(52,211,153,.92)' : 'rgba(251,146,60,.92)';
+  g.fillRect(gx, gy + gh - fh, gw, fh);
+
+  const ty = gy + gh * (1 - fr(target));
+  g.strokeStyle = 'rgba(240,255,252,.95)';
+  g.lineWidth = 1.6;
+  g.beginPath(); g.moveTo(gx - 3, ty); g.lineTo(gx + gw + 3, ty); g.stroke();
+
+  g.font = '700 ' + fnt + 'px Pretendard, system-ui, sans-serif';
+  g.textAlign = 'left';
+  g.textBaseline = 'middle';
+  g.save();
+  g.shadowColor = 'rgba(0,0,0,.9)';
+  g.shadowBlur = 3;
+  /* 지금 값과 권장 값을 막대 오른쪽에 — 서로 가까우면 겹치지 않게 아래로 밀어 둔다 */
+  const fillTop = gy + gh - fh;
+  let yCur = fillTop;
+  if (Math.abs(yCur - ty) < fnt * 1.35) yCur = ty + fnt * 1.35;
+  yCur = clamp(yCur, gy + fnt * 0.3, gy + gh);
+  g.fillStyle = ok ? 'rgba(167,243,208,.98)' : 'rgba(254,215,170,.98)';
+  g.fillText('입 ' + cur.toFixed(2), gx + gw + 3, yCur);
+  g.fillStyle = 'rgba(226,255,250,.95)';
+  g.fillText(target.toFixed(2) + '↑', gx + gw + 3, ty);
+  g.restore();
+
+  /* ── 고개 축: 이마 → 코끝 → 턱끝 ── */
   const f = map(lm[FM.LM.forehead]), n = map(lm[FM.LM.noseTip]), ch = map(lm[FM.LM.chin]);
   g.strokeStyle = axisCol;
-  g.lineWidth = 1.5 * Math.max(0.8, s * 640);
+  g.lineWidth = px(1.2);
   g.beginPath(); g.moveTo(f.x, f.y); g.lineTo(n.x, n.y); g.lineTo(ch.x, ch.y); g.stroke();
-  g.setLineDash([4 * Math.max(0.8, s * 640), 4 * Math.max(0.8, s * 640)]);
-  g.strokeStyle = 'rgba(190,225,240,.45)';
-  g.beginPath(); g.moveTo(n.x, f.y - 10 * Math.max(0.8, s * 640)); g.lineTo(n.x, ch.y); g.stroke();
+  g.setLineDash([px(3), px(3.4)]);
+  g.strokeStyle = 'rgba(190,225,240,.4)';
+  g.beginPath(); g.moveTo(n.x, f.y - px(8)); g.lineTo(n.x, ch.y); g.stroke();
   g.setLineDash([]);
   g.fillStyle = axisCol;
-  for (const p of [f, n, ch]) { g.beginPath(); g.arc(p.x, p.y, 2.4 * Math.max(0.8, s * 640), 0, TAU); g.fill(); }
+  for (const p of [f, n, ch]) { g.beginPath(); g.arc(p.x, p.y, px(1.9), 0, TAU); g.fill(); }
 
-  /* 각도 라벨 */
-  if (o && o.delta && o.w > 190) {
+  /* 각도 라벨 — 넉넉한 화면에서만 */
+  if (o && o.delta && (!H || H > 170)) {
     const pd = o.delta.pitchDelta;
-    g.font = '600 ' + Math.round(10 * Math.max(0.9, s * 500)) + 'px Pretendard, system-ui, sans-serif';
+    g.font = '700 ' + Math.max(9, Math.round(px(9))) + 'px Pretendard, system-ui, sans-serif';
     g.textAlign = 'left';
-    g.fillStyle = flags.pitch ? 'rgba(251,191,36,.95)' : 'rgba(220,238,248,.8)';
-    g.fillText((pd >= 0 ? '+' : '') + pd.toFixed(1) + '°', Math.max(6, f.x - 30), Math.max(14, f.y + 4));
+    g.textBaseline = 'alphabetic';
+    g.save();
+    g.shadowColor = 'rgba(0,0,0,.9)'; g.shadowBlur = px(3);
+    g.fillStyle = flags.pitch ? 'rgba(251,191,36,.95)' : 'rgba(220,238,248,.85)';
+    g.fillText((pd >= 0 ? '+' : '') + pd.toFixed(1) + '°', Math.max(px(4), f.x - px(26)), Math.max(px(12), f.y + px(4)));
+    g.restore();
   }
 }
 
@@ -6515,7 +6690,7 @@ function updateStudio(ev) {
 }
 
 /* ---------- 5. 버전 · 업데이트 ---------- */
-const VER = { web: '4.3.0', apk: '', latest: null, busy: false };
+const VER = { web: '4.3.1', apk: '', latest: null, busy: false };
 
 function verParts(v) {
   return String(v || '0').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
@@ -6884,6 +7059,8 @@ function recDraw(now) {
     if (CAM.lastLm) {
       paintFace(g, (p) => ({ x: ox + (1 - p.x) * dw, y: oy + p.y * dh }), CAM.lastLm, {
         flags: CAM.flag, delta: CAM.delta, s: dw / vw, w: W, h: H,
+        ratio: CAM.sm && CAM.sm.mouthRatio > 0 ? CAM.sm.mouthRatio : null,
+        target: camMouthTarget(),
       });
     }
   } else {
@@ -7588,6 +7765,9 @@ function studioHooks() {
       state: () => ({
         on: CAM.on, status: CAM.status, model: CAM.model, modelErr: CAM.modelErr,
         frames: CAM.frames, bad: CAM.bad, fps: CAM.fps, dt: Math.round(CAM.dt || 0), freshMs: Math.round(camFreshMs()),
+        took: +(CAM.took || 0).toFixed(1), gap: CAM.gap || 0, slow: !!CAM.slow, iters: CAM.iters || 0,
+        target: +camMouthTarget().toFixed(3),
+        lm: CAM.lastLm ? [13, 14, 61, 291, 1, 50, 280, 116, 345, 33, 263].map((i) => [+CAM.lastLm[i].x.toFixed(3), +CAM.lastLm[i].y.toFixed(3)]) : null,
         faceAge: CAM.faceAt ? Math.round(performance.now() - CAM.faceAt) : -1,
         refKind: CAM.refKind, flags: { ...CAM.flag }, note: CAM.note,
         sm: CAM.sm ? { mouthRatio: +CAM.sm.mouthRatio.toFixed(4), mouthWn: +CAM.sm.mouthWn.toFixed(4), lift: +CAM.sm.lift.toFixed(4), pitch: +CAM.sm.pitch.toFixed(2), yaw: +CAM.sm.yaw.toFixed(1), roll: +CAM.sm.roll.toFixed(1) } : null,
@@ -7603,6 +7783,24 @@ function studioHooks() {
       advice: () => camAdvice(),
       draw: () => camDraw(),
       flags: () => ({ ...CAM.flag, list: camFlagList() }),
+      /* 테스트 전용: 추론이 느린 기기를 흉내 낸다 — detectForVideo 가 ms 만큼 메인 스레드를 잡는다 */
+      slowModel: (ms) => {
+        const delay = Math.max(0, ms || 0);
+        CAM.lm = {
+          detectForVideo: () => {
+            const t0 = performance.now();
+            while (performance.now() - t0 < delay) { /* 실제 추론처럼 동기로 잡아 둔다 */ }
+            return { faceLandmarks: [] };
+          },
+          close: () => {},
+        };
+        CAM.model = 'ready'; CAM.modelErr = null; CAM.testModel = true;
+        if (!CAM.on) { CAM.on = true; CAM.status = 'live'; CAM.virtual = true; camPaint(); }
+        camLoopNext(0);
+        return { delay };
+      },
+      /* 테스트 전용: 추론 시간만 보도록 실제 얼굴 결과를 비운다 */
+      clearModel: () => { CAM.lm = null; CAM.model = 'none'; camPaint(); return true; },
     },
     rec: {
       start: recStart,
