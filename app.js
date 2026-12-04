@@ -987,12 +987,19 @@ function v5Depth(recent, camStill) {
   const lows = v.filter((f) => f.lowc != null).map((f) => f.lowc);
   const lowc = lows.length ? median(lows) : -4;
   const chestN = clamp((lowc + 12) / 12, 0, 1);
+  /* F1 하강 깊이: 그 모음의 기대 F1보다 낮게 자리 잡으면 후두가 내려간 신호 */
+  const last = v[v.length - 1];
+  const f1s = v.filter((f) => f.f1 > 0).map((f) => f.f1);
+  const f1m = f1s.length ? median(f1s) : 0;
+  const vv = last && last.vkey ? (TGT[last.vkey] || VOWELS[last.vkey] || VOWELS.a) : null;
+  const f1t = vv ? vv.f[0] : 0;
+  const dropN = f1t > 0 && f1m > 0 ? clamp((f1t - f1m) / f1t / 0.12, 0, 1) : 0.5;
   const steady = clamp(1 - (cv - 0.06) / 0.26, 0, 1);
   const pitch = clamp(1 - (jit - 4) / 26, 0, 1);
   const cam = camStill == null ? 0.7 : camStill;
-  const score = Math.round(clamp(100 * (0.34 * steady + 0.26 * pitch + 0.22 * chestN + 0.18 * cam), 0, 100));
+  const score = Math.round(clamp(100 * (0.30 * steady + 0.22 * pitch + 0.16 * chestN + 0.14 * dropN + 0.18 * cam), 0, 100));
   const label = score < 40 ? '얕은 흉식·목 위주' : score < 60 ? '보통 깊이' : '깊은 하복부·아포지오 지지';
-  return { score, label, cv, jit, lowc, cam };
+  return { score, label, cv, jit, lowc, cam, f1drop: dropN };
 }
 
 /* ④ 호흡 누출 원인 — 네 가지 신호 조합 중 가장 강한 것 */
