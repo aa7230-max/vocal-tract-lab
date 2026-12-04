@@ -5226,6 +5226,8 @@ function v5RenderRx(ui) {
   if (!list) return;
   const items = v5RxBuild(ui);
   DRILL.lastItems = items;
+  DRILL.items = {};
+  for (const it of items) DRILL.items[it.key] = it;
   txt('rxLead', items[0] && items[0].sev > 0
     ? '지금 가장 먼저 고칠 한 가지부터 · 목표를 3초 유지하면 1회 성공'
     : '지금 측정으로는 크게 어긋난 곳이 없어요 · 유지 드릴을 권합니다');
@@ -5256,7 +5258,7 @@ function v5DrillValue(key, ui) {
   return null;
 }
 function v5DrillStart(key) {
-  const item = (DRILL.lastItems || []).find((x) => x.key === key);
+  const item = (DRILL.lastItems || []).find((x) => x.key === key) || (DRILL.items && DRILL.items[key]);
   if (!item || !item.goal) return;
   DRILL.on = true;
   DRILL.done = false;
