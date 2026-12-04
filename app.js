@@ -755,6 +755,391 @@ function vibratoScan(frames) {
   return { rate: bestF, depth: bestD, dur: span, rough, medianF0: mid, a: bestA, b: bestB };
 }
 
+/* ============================================================
+   v5.0 — 정밀 음향 지표 (전부 단일 마이크 음향 추정치)
+   ────────────────────────────────────────────────────────────
+   여기서 나오는 비음·접촉률(CQ)·경구개/연구개·성악/보컬·고음
+   초점·CT/TA는 스펙트럼과 H1−H2, 포먼트 대역폭에서 계산한
+   '추정'입니다. EGG(전기성문파형), 후두경, MRI 실측이 아닙니다.
+   UI에서도 항상 '음향 추정'으로 표시합니다.
+   ============================================================ */
+const V5_VERSION = '5.0.0';
+
+/* 대역 평균 파워(dB) — 스펙트럼은 dB라서 파워로 되돌려 평균한다 */
+function specBandDb(spec, binHz, lo, hi, n) {
+  const N = n || spec.length;
+  const b0 = Math.max(1, Math.ceil(lo / binHz));
+  const b1 = Math.min(N - 2, Math.floor(hi / binHz));
+  if (b1 < b0) return -120;
+  let p = 0;
+  for (let b = b0; b <= b1; b++) p += Math.pow(10, spec[b] / 10);
+  return 10 * Math.log10(p / (b1 - b0 + 1) + 1e-12);
+}
+
+/* 포물선 보간(parabolic interpolation)으로 배음 피크의 주파수·레벨을 정밀하게 */
+function specPeakAt(spec, binHz, f, n) {
+  const N = n || spec.length;
+  const b = clamp(Math.round(f / binHz), 1, N - 3);
+  let best = b, mx = -200;
+  for (let k = Math.max(1, b - 2); k <= Math.min(N - 2, b + 2); k++) {
+    if (spec[k] > mx) { mx = spec[k]; best = k; }
+  }
+  const y0 = spec[best - 1], y1 = spec[best], y2 = spec[best + 1];
+  const den = y0 - 2 * y1 + y2;
+  const d = Math.abs(den) > 1e-9 ? clamp((0.5 * (y0 - y2)) / den, -0.5, 0.5) : 0;
+  return { f: (best + d) * binHz, db: y1 - 0.25 * (y0 - y2) * d };
+}
+
+/* LPC 포락선에서 F1 −6dB 대역폭 (Hz) — 넓으면 비강 결합·기식성 */
+function envBwAt(env, f1) {
+  if (!env || !(f1 > 0)) return null;
+  let i0 = 0, best = -1e9;
+  for (let i = 0; i < ENV_N; i++) {
+    if (ENV_FREQS[i] < f1 - 160 || ENV_FREQS[i] > f1 + 260) continue;
+    if (env[i] > best) { best = env[i]; i0 = i; }
+  }
+  if (best < -1e8) return null;
+  const th = best - 6;
+  let lo = i0, hi = i0;
+  while (lo > 0 && env[lo] > th) lo--;
+  while (hi < ENV_N - 1 && env[hi] > th) hi++;
+  return ENV_FREQS[hi] - ENV_FREQS[lo];
+}
+
+/* 한 모음의 기대 포락선 통계 — 비음은 '그 모음에서 기대되는 값'보다 얼마나
+   저역이 올라오고 900Hz 딥이 깊어졌는지로 본다. */
+const V5_ENV_CACHE = {};
+function v5VowelEnv(key, scale) {
+  const kk = (key || 'a') + '@' + Math.round((scale || 1) * 100);
+  if (V5_ENV_CACHE[kk]) return V5_ENV_CACHE[kk];
+  const out = new Float32Array(ENV_N);
+  const v = TGT[key] || VOWELS[key] || VOWELS.a;
+  formantEnvelopeDB(v.f, scale || 1, out);
+  const eMax = (lo, hi) => {
+    let m = -1e9;
+    for (let i = 0; i < ENV_N; i++) { const f = ENV_FREQS[i]; if (f >= lo && f <= hi && out[i] > m) m = out[i]; }
+    return m;
+  };
+  const eMin = (lo, hi) => {
+    let m = 1e9;
+    for (let i = 0; i < ENV_N; i++) { const f = ENV_FREQS[i]; if (f >= lo && f <= hi && out[i] < m) m = out[i]; }
+    return m;
+  };
+  const st = {
+    low: eMax(240, 460) - eMax(520, 780),
+    dip: Math.max(eMax(700, 840), eMax(1180, 1400)) - eMin(880, 1120),
+  };
+  V5_ENV_CACHE[kk] = st;
+  return st;
+}
+
+/* 한 프레임의 v5 원자료. o = {spec, binHz, n, f0, f1, f2, f3, env, h1h2, bright, ring, add, stretch} */
+function v5Measure(o) {
+  const spec = o.spec, binHz = o.binHz, n = o.n || spec.length;
+  const f0 = o.f0 || 0, f1 = o.f1 || 0, f2 = o.f2 || 0;
+  const band = (lo, hi) => specBandDb(spec, binHz, lo, hi, n);
+
+  /* H1−H2: 포물선 보간 피크로 다시 잰다 */
+  let h = o.h1h2 == null ? null : o.h1h2;
+  if (f0 > 0) {
+    const p1 = specPeakAt(spec, binHz, f0, n);
+    const p2 = f0 * 2 < n * binHz * 0.92 ? specPeakAt(spec, binHz, f0 * 2, n) : null;
+    if (p2 && p1.db > -170 && p2.db > -170) h = clamp(p1.db - p2.db, -30, 40);
+  }
+
+  const b250 = band(250, 450);
+  const b500 = band(500, 800);
+  const b400 = band(400, 800);
+  const b800 = band(800, 1200);
+  const dCore = band(880, 1120);
+  const dSide = (band(700, 830) + band(1200, 1350)) / 2;
+  const notch = dSide - dCore;
+  const b1000 = band(700, 1500);
+  const b1500 = band(1500, 3500);
+  const b2500 = band(2500, 3500);
+  const b3000 = band(3000, 4000);
+  const bHi = band(2000, 4000);
+  const bMid = band(500, 2000);
+  const f1b = f1 > 0 ? band(f1 * 0.86, f1 * 1.18) : b500;
+  const mid2 = band(Math.max(520, f1 * 1.08), Math.max(900, f1 * 1.5));
+  const extraLow = b250 - Math.max(mid2, f1b - 4);
+  const bw = envBwAt(o.env, f1);
+  const bwN = bw == null ? 0 : clamp((bw - 150) / 110, -0.4, 1.2);
+
+  /* ① 비음 % — LPC 포락선의 250–450 저역 비강 공명 + 880–1120 반공명 딥 + F1 대역폭.
+     배음 간격에 흔들리지 않도록 원 스펙트럼 대신 포락선을 쓴다. */
+  const env = o.env;
+  let envLow = 0, dipDepth = 0;
+  if (env) {
+    const eMax = (lo, hi) => {
+      let m = -1e9;
+      for (let i = 0; i < ENV_N; i++) { const f = ENV_FREQS[i]; if (f >= lo && f <= hi && env[i] > m) m = env[i]; }
+      return m;
+    };
+    const eMin = (lo, hi) => {
+      let m = 1e9;
+      for (let i = 0; i < ENV_N; i++) { const f = ENV_FREQS[i]; if (f >= lo && f <= hi && env[i] < m) m = env[i]; }
+      return m;
+    };
+    envLow = eMax(240, 460) - eMax(520, 780);
+    dipDepth = Math.max(eMax(700, 840), eMax(1180, 1400)) - eMin(880, 1120);
+  }
+  const exp = o.vkey ? v5VowelEnv(o.vkey, o.scale || 1) : null;
+  const lowEx = envLow - (exp ? exp.low : envLow);
+  const dipEx = dipDepth - (exp ? exp.dip : dipDepth);
+  const lowW = f1 > 0 && f1 < 560 ? 0.15 : 1;
+  const lowTerm = Math.max(0, lowEx + 2) * lowW;
+  const dipTerm = Math.max(0, dipEx - 1.5) * (f2 > 1500 ? 1 : 0.5);
+  let nasal = 12 + 9 * lowTerm + 5 * dipTerm + 8 * Math.max(0, bwN - 0.35);
+  /* F1이 f0에 붙는 고음·저음 구간과 저역이 거의 없는 프레임은 비음 판단이 불안정 */
+  if (f0 > 0 && f1 > 0 && f1 / f0 < 1.5) nasal = Math.min(nasal, 45);
+  if (b500 < -78) nasal = Math.min(nasal, 45);
+  nasal = Math.round(clamp(nasal, 0, 100));
+
+  /* ② 접촉률(CQ 추정) — H1−H2 + 밝기 + 고주파 배음 기울기 */
+  const hb = h == null ? 2 : h;
+  const bright = o.bright == null ? -20 : o.bright;
+  const decayN = clamp((b3000 - b1500 + 6) / 10, -1, 1);
+  let cq = 52 - 2.05 * hb + 0.5 * (bright + 20) + 3.0 * decayN;
+  cq = Math.round(clamp(cq, 2, 98));
+
+  /* ⑥ 경구개 : 연구개 — 1.5–3.5k 전방 밝기 vs 400–800 둥근 저역.
+     모음 스펙트럼의 자연 기울기(-24dB 부근)를 50%로 두고 비음은 전방을 깎는다. */
+  let palatal = 50 + 2.4 * (b1500 - b500 + 24) - 0.2 * nasal;
+  /* F1 추적이 f0에 붙거나 저역이 거의 없는 프레임은 앞/뒤 판단을 중립으로 */
+  if (b500 < -75 || (f0 > 0 && f1 > 0 && f1 / f0 < 1.4)) palatal = clamp(palatal, 30, 65);
+  palatal = Math.round(clamp(palatal, 4, 96));
+
+  /* ⑤ 고음 초점 — 2–4kHz 에너지 밀도 (안정성은 프레임 배열에서 더한다) */
+  const hiRatio = bHi - bMid;
+  const focusRaw = Math.round(clamp(50 + 2.5 * (hiRatio + 22), 0, 100));
+
+  /* ⑨ 업피치(CT) / 다운피치(TA) — 음역 내 위치(신전) + 밝기 */
+  const st = clamp(o.stretch == null ? 0.3 : o.stretch, 0, 1);
+  const ct = Math.round(clamp(10 + 82 * st + 6 * clamp((bright + 18) / 12, -1, 1), 4, 96));
+  const ta = 100 - ct;
+  const contact = Math.round(clamp(0.58 * cq + 44 * clamp(o.add == null ? 0.5 : o.add, 0, 1), 0, 100));
+
+  /* ⑧ 성악 vs 보컬(벨팅) 성분 */
+  const sf = b2500 - b1000;       /* 가수 포먼트 대역 vs 0.7–1.5k */
+  const dark = b400 - b1000;      /* 낮은 후두·어두운 모음 깊이 */
+  const tw = b3000 - b1000;       /* 3–4k 트웽·명료도 */
+  const f1r = f1 > 0 && f0 > 0 ? f1 / f0 : 3.2;
+  const coverN = clamp((4.2 - f1r) / 1.4, 0, 1);
+
+  return {
+    nasal, cq, h, palatal, focusRaw, ct, ta, contact,
+    sf, dark, tw, hiRatio, f1r, coverN, bw, lowc: b400 - bMid, nLow: envLow, nDip: dipDepth,
+    b: { b250, b500, b800, b1500, b2500, b3000 },
+  };
+}
+
+/* ⑧ 성악 : 보컬(실용) 판별 — 공명 성분과 비브라토 성격을 함께 본다 */
+function v5StyleSplit(v, vib) {
+  if (!v) return null;
+  const sfN = clamp((v.sf + 22) / 14, 0, 1);
+  const darkN = clamp((v.dark + 8) / 12, 0, 1);
+  const twN = clamp((v.tw + 20) / 12, 0, 1);
+  const coverN = clamp(isFinite(v.coverN) ? v.coverN : 0.5, 0, 1);
+  const vv = vib && vib.depth >= 18 && vib.depth < 300 && vib.rate >= 4.2 && vib.rate <= 7.2;
+  const vibN = vv ? clamp((vib.reg == null ? 70 : vib.reg) / 100, 0.2, 1) : 0.08;
+  const cls = 0.34 * sfN + 0.20 * darkN + 0.24 * coverN + 0.22 * vibN;
+  const blt = 0.40 * twN + 0.26 * (1 - coverN) + 0.14 * (1 - darkN) + 0.20 * (1 - vibN);
+  const sum = cls + blt + 1e-6;
+  return {
+    classical: Math.round((100 * cls) / sum), vocal: Math.round((100 * blt) / sum),
+    sfN, darkN, twN, coverN, vibN,
+  };
+}
+
+/* ⑤ 고음 초점 % — 2–4k 밀도 + F1/F2 안정성 */
+function v5Focus(recent, f0, v) {
+  if (!v) return null;
+  const lo = voiceType().sex === '여성' ? 294 : 196;
+  const active = f0 >= lo;
+  const fr = (recent || []).filter((f) => f.voiced && f.f1 > 0 && f.f2 > 0);
+  let stab = 0.6;
+  if (fr.length >= 4) {
+    const m1 = median(fr.map((f) => f.f1)) || 1;
+    const m2 = median(fr.map((f) => f.f2)) || 1;
+    const s1 = std(fr.map((f) => f.f1)) / m1;
+    const s2 = std(fr.map((f) => f.f2)) / m2;
+    stab = clamp(1 - (s1 + s2) / 0.11, 0, 1);
+  }
+  const score = Math.round(clamp(0.72 * v.focusRaw + 28 * stab, 0, 100));
+  const label = score < 42 ? '퍼짐 (에너지 분산)' : score < 58 ? '뒤로 넘어가 먹먹함' : '앞쪽 마스크·경구개 초점';
+  return { score, label, active, stab, lowNote: Math.round(lo) };
+}
+
+/* ⑩ 호흡 깊이 % — 음량·음정 안정 + 저역 충실도 + 카메라 자세 고요함 */
+function v5Depth(recent, camStill) {
+  const v = (recent || []).filter((f) => f.voiced && f.level > 0.002 && f.f0 > 0);
+  if (v.length < 6) return null;
+  const levels = v.map((f) => f.level);
+  const mean = levels.reduce((s, x) => s + x, 0) / levels.length;
+  const cv = mean > 0 ? std(levels) / mean : 0;
+  const f0s = v.map((f) => f.f0);
+  const cents = f0s.map((f, i) => {
+    const a = f0s[Math.max(0, i - 1)], b = f0s[Math.min(f0s.length - 1, i + 1)];
+    return 1200 * Math.log2(f / ((a + b) / 2 || f));
+  });
+  const jit = median(cents.map((c) => Math.abs(c - median(cents))));
+  const lows = v.filter((f) => f.lowc != null).map((f) => f.lowc);
+  const lowc = lows.length ? median(lows) : -4;
+  const chestN = clamp((lowc + 12) / 12, 0, 1);
+  const steady = clamp(1 - (cv - 0.06) / 0.26, 0, 1);
+  const pitch = clamp(1 - (jit - 4) / 26, 0, 1);
+  const cam = camStill == null ? 0.7 : camStill;
+  const score = Math.round(clamp(100 * (0.34 * steady + 0.26 * pitch + 0.22 * chestN + 0.18 * cam), 0, 100));
+  const label = score < 40 ? '얕은 흉식·목 위주' : score < 60 ? '보통 깊이' : '깊은 하복부·아포지오 지지';
+  return { score, label, cv, jit, lowc, cam };
+}
+
+/* ④ 호흡 누출 원인 — 네 가지 신호 조합 중 가장 강한 것 */
+function v5Leak(recent, cur, tenScore, ring, depthScore) {
+  const v = (recent || []).filter((f) => f.voiced && f.f0 > 0 && f.cq != null);
+  if (v.length < 8 || !cur) return null;
+  const cqs = v.map((f) => f.cq);
+  const cq = median(cqs);
+  const cqSd = std(cqs);
+  const nas = median(v.filter((f) => f.nasal != null).map((f) => f.nasal));
+  const hnr = median(v.map((f) => hnrFromClarity(f.conf)));
+  const levels = v.map((f) => f.level).filter((x) => x > 0);
+  const mean = levels.reduce((s, x) => s + x, 0) / Math.max(1, levels.length);
+  const lmed = median(levels);
+  const cv = lmed > 0 ? (1.4826 * median(levels.map((x) => Math.abs(x - lmed)))) / lmed : 0;
+  const sortedL = levels.slice().sort((a, b) => a - b);
+  const p10 = sortedL[Math.floor(sortedL.length * 0.1)] || 0;
+  const p90 = sortedL[Math.floor(sortedL.length * 0.9)] || 0;
+  const drop = p90 > 0 ? (p90 - p10) / p90 : 0;
+  const ten = tenScore == null ? 0 : tenScore;
+  const rg = ring == null ? -20 : ring;
+  const lowc = isFinite(cur.lowc) ? cur.lowc : -4;
+  const cands = [];
+  cands.push({
+    key: 'breathy',
+    score: cq < 44 || hnr < 14 ? (44 - cq) * 2.0 + (15 - hnr) * 2.0 + Math.max(0, 38 - cq) * 0.7 : -20,
+    label: '성대 내전 부족 (기식성 누출)',
+    msg: '성대가 덜 닫혀 바람이 먼저 새요 · 공기를 조금 줄이고, 숨을 참지 말고 성대 접촉을 살짝 더해 [아]를 짧게 다시',
+  });
+  cands.push({
+    key: 'appoggio',
+    score: (Math.max(0, cv - 0.18) * 260 + Math.max(0, drop - 0.32) * 120) * (depthScore != null && depthScore >= 55 ? 0.25 : 1),
+    label: '아포지오·지지 풀림',
+    msg: '횡격막 버팀이 풀려 호흡이 한꺼번에 빠져요 · 갈비를 옆으로 연 채 “스”로 5초 천천히 내보내고 그 압력으로 프레이즈를 시작',
+  });
+  cands.push({
+    key: 'nasal',
+    score: nas > 45 ? (nas - 44) * 2.4 + Math.max(0, -22 - rg) * 2.0 : -20,
+    label: '과비음 (연구개 하강) 누출',
+    msg: '연구개가 내려앉아 코로 숨이 새고 있어요 · “응—응”으로 연구개를 올린 감각을 잡고 [아]에서 코를 가볍게 막아 소리가 코로 안 가게 확인',
+  });
+  cands.push({
+    key: 'pressed',
+    score: cq > 66 ? (ten - 70) * 1.7 + Math.max(0, cqSd - 9) * 2.0 + Math.max(0, cq - 78) * 1.2 : -20,
+    label: '성대 과긴장 후 반동 누출',
+    msg: '목 힘으로 누르다 숨이 터져 나와요 · 턱·설골을 놓고 “흐—으”로 성문을 가볍게 연 뒤, 목에 힘을 빼고 하복부 탄성만으로 한 음',
+  });
+  cands.sort((a, b) => b.score - a.score);
+  const top = cands[0];
+  if (!top || top.score < 10) {
+    return { key: 'none', label: '뚜렷한 누출 없음', msg: '호흡 누출 신호가 두드러지지 않아요 · 지금의 성문 접촉과 지지를 유지', score: 0, cq, hnr, nas };
+  }
+  return { ...top, hnr, nas, cq, cqSd, cv, drop };
+}
+
+/* ⑤ 비브라토 규칙성·파형 — vibratoScan 결과에 규칙성과 스파크라인 파형을 더한다 */
+function v5Vibrato(framesIn) {
+  const frames = (framesIn || []).filter((f) => f.f0 > 0 && f.conf > 0.4);
+  if (frames.length < 16) return null;
+  const v = vibratoScan(frames);
+  if (!v || !(v.rate > 0) || !(v.depth >= 0)) return null;
+  const n = frames.length;
+  const t0 = frames[0].t;
+  const mid = v.medianF0;
+  if (!(mid > 0)) return null;
+  const y = frames.map((f) => 1200 * Math.log2(f.f0 / mid));
+  const span = frames[n - 1].t - t0;
+  const dt = span / Math.max(1, n - 1);
+  const w = Math.max(2, Math.round(1 / Math.max(dt, 0.005)));
+  const y2 = new Array(n);
+  for (let i = 0; i < n; i++) {
+    let sum = 0, c = 0;
+    const lo = Math.max(0, i - (w >> 1)), hi = Math.min(n - 1, i + (w >> 1));
+    for (let k = lo; k <= hi; k++) { sum += y[k]; c++; }
+    y2[i] = y[i] - (c ? sum / c : 0);
+  }
+  let res = 0, var2 = 0;
+  for (let i = 0; i < n; i++) {
+    const ph = TAU * v.rate * (frames[i].t - t0);
+    const fit = v.a * Math.cos(ph) + v.b * Math.sin(ph);
+    const d = y2[i] - fit;
+    res += d * d;
+    var2 += y2[i] * y2[i];
+  }
+  const reg = Math.round(clamp(100 * (1 - res / Math.max(1e-6, var2)), 0, 100));
+  const wave = [];
+  const step = Math.max(1, Math.floor(n / 48));
+  for (let i = 0; i < n; i += step) wave.push({ t: frames[i].t, c: y2[i] });
+  let status;
+  if (v.depth < 10) status = '직선음 (비브라토 거의 없음)';
+  else if (v.rate < 4.5) status = '느린 워블 (<4.5Hz)';
+  else if (v.rate > 7.1) status = '트레몰로·염소 떨림 (>7Hz)';
+  else if (v.depth > 110) status = '폭 과도 (넓은 워블)';
+  else if (v.depth < 22) status = '폭 좁음 (얕은 비브라토)';
+  else status = '적정 성악 비브라토 (4.5–7Hz · ±35–65¢)';
+  return { rate: v.rate, depth: v.depth, reg, wave, status, rough: v.rough, medianF0: mid };
+}
+
+/* ③ 첫소리 어택 분류 — 무성→유성 전환 뒤 80–180ms */
+function v5OnsetClass(frames) {
+  if (!frames || frames.length < 2) return null;
+  const cqs = frames.map((f) => f.cq).filter((x) => x != null);
+  const lvs = frames.map((f) => f.level).filter((x) => x > 0);
+  if (!lvs.length) return null;
+  const peak = Math.max.apply(null, lvs);
+  const first = lvs[0];
+  const firstCq = cqs.length ? cqs[0] : null;
+  const maxCq = cqs.length ? Math.max.apply(null, cqs) : null;
+  const hnr = hnrFromClarity(frames[0].conf || 0.5);
+  const t0 = frames[0].t;
+  let rise = 140;
+  for (const f of frames) {
+    if (f.level >= peak * 0.8) { rise = (f.t - t0) * 1000; break; }
+  }
+  let key, label, msg, tone;
+  if (maxCq != null && maxCq >= 76 && rise <= 70 && peak > first * 1.15) {
+    key = 'hard'; label = '경성 어택 (성문 파열·과긴장)'; tone = 'warn';
+    msg = '첫 음을 목으로 때리듯 시작했어요 · 들이쉰 뒤 성문을 살짝 닫아 두고 “숨을 얹듯” 부드럽게 시작해 보세요';
+  } else if ((firstCq != null && firstCq < 38) || hnr < 12 || rise > 115) {
+    key = 'breathy'; label = '기식성 어택 (바람 먼저 셈)'; tone = 'soft';
+    msg = '소리보다 바람이 먼저 나왔어요 · 프레이즈 직전에 숨을 참지 말고, 성대 접촉을 살짝 만든 뒤 “아”를 얹어 보세요';
+  } else {
+    key = 'balanced'; label = '균형 어택 (동시 개시)'; tone = 'good';
+    msg = '숨과 소리가 함께 시작됐어요 · 이 시작 감각을 기억해 두세요';
+  }
+  return { key, label, msg, tone, rise, firstCq, maxCq, hnr };
+}
+
+/* ④ 자음·무성 구간 뒤 공명·접촉 복귀 시간 (ms) */
+function v5Recovery(frames, iGap, gapEnd) {
+  const pre = frames.slice(Math.max(0, iGap - 5), iGap).filter((f) => f.cq != null);
+  if (pre.length < 2) return null;
+  const preCq = median(pre.map((f) => f.cq));
+  const prePal = median(pre.filter((f) => f.palatal != null).map((f) => f.palatal));
+  const post = frames.slice(gapEnd, gapEnd + 16).filter((f) => f.cq != null);
+  if (post.length < 2) return null;
+  const t0 = post[0].t;
+  let rec = 600;
+  for (let k = 0; k < post.length - 1; k++) {
+    const a = post[k], b = post[k + 1];
+    const okCq = Math.abs(a.cq - preCq) <= 10 && Math.abs(b.cq - preCq) <= 10;
+    const okPal = prePal == null || (a.palatal != null && b.palatal != null && Math.abs(a.palatal - prePal) <= 12 && Math.abs(b.palatal - prePal) <= 12);
+    if (okCq && okPal) { rec = Math.round((a.t - t0) * 1000); break; }
+  }
+  return { ms: rec, preCq, prePal };
+}
+
 /* ---------------- spectrogram / analysis ---------------- */
 const ANALYSIS_SR = 16000;
 const MAX_DUR = 30;
@@ -1123,6 +1508,9 @@ function drawGlottis(g, W, H, st) {
   const reg = REGISTERS[st.reg] || REGISTERS.M2;
   const stretch = clamp(st.stretch == null ? 0.3 : st.stretch, 0, 1);
   const add = clamp(st.add == null ? 0.5 : st.add, 0, 1);
+  /* v5 CT/TA: TA 우세면 성대 몸통이 두껍게 부풀고, CT 우세면 얇게 당겨진다 */
+  const taN = clamp((st.ta == null ? 50 : st.ta) / 100, 0, 1);
+  const contactN = clamp((st.contact == null ? 50 : st.contact) / 100, 0, 1);
   /* adduction sets how long the glottis stays open and how completely it
      closes: a pressed setting (add -> 1) closes longer and tighter, a breathy
      one (add -> 0) keeps a gap and never fully closes */
@@ -1181,11 +1569,11 @@ function drawGlottis(g, W, H, st) {
   g.translate(cx, cy);
 
   const taper = (y) => Math.pow(Math.max(0, Math.cos((y * Math.PI) / 2)), 0.5);
-  const gapMax = rx * 0.34 * (0.42 + 0.58 * lvl) * (minGap + (1 - minGap) * openQ);
-  const waveAmp = rx * 0.05 * (0.25 + 0.75 * openQ) * (0.5 + 0.5 * lvl);
+  const gapMax = rx * 0.34 * (0.42 + 0.58 * lvl) * (minGap + (1 - minGap) * openQ) * (0.94 + 0.12 * taN);
+  const waveAmp = rx * 0.05 * (0.25 + 0.75 * openQ) * (0.5 + 0.5 * lvl) * (0.85 + 0.35 * taN);
   /* a stretched fold is longer and its vibrating body thinner */
-  const bodyIn = 0.94 * (1 - 0.05 * stretch);
-  const thin = 1 - 0.18 * stretch;
+  const bodyIn = 0.94 * (1 - 0.05 * stretch) * (1 + 0.03 * taN);
+  const thin = 1 - 0.18 * stretch + 0.16 * taN;
   const nSeg = 54;
   const edgeX = (y, s) => {
     const gap = gapMax * taper(y);
@@ -1304,7 +1692,7 @@ function drawGlottis(g, W, H, st) {
     g.globalCompositeOperation = 'lighter';
     const a = (0.08 - openQ) / 0.08;
     g.strokeStyle = `rgba(255,236,242,${0.5 * a})`;
-    g.lineWidth = 2.2;
+    g.lineWidth = 2.2 + 1.6 * contactN;
     g.shadowColor = 'rgba(255,190,215,0.8)';
     g.shadowBlur = 10;
     g.beginPath();
@@ -2936,6 +3324,20 @@ function liveReset() {
   L.runEnd = 0;
   L.lastPhraseEnd = null;
   L.deadAnnounced = false;
+  /* v5 — 정밀 음향 상태 */
+  L.v5s = null;
+  L.v5At = 0;
+  L.noteMap = {};
+  L.flows = { legato: null, recovery: null, prep: null, onset: null };
+  L.flowAt = 0;
+  L.onsetHist = [];
+  L.recHist = [];
+  L.prepHist = [];
+  L.legatoHist = [];
+  L.driftHist = [];
+  L.specAvg = null;
+  L.specAvgBinHz = 0;
+  L.vibWave = null;
 }
 
 function stopMic(opts) {
@@ -3034,7 +3436,8 @@ async function startMic(opts) {
   try {
     src = ctx.createMediaStreamSource(stream);
     analyser = ctx.createAnalyser();
-    analyser.fftSize = 4096;
+    /* v5: 8192-point FFT — 48kHz에서 5.9Hz 간격으로 저역 음정·배음이 갈라진다 */
+    analyser.fftSize = 8192;
     analyser.smoothingTimeConstant = 0;
     /* 보컬 대역 정리: 70Hz 이하 럼블 제거 + 5kHz 위 치찰음/배경 잡음 완만하게 감쇠
        (2.5–3.5kHz 가수 포먼트는 영향을 거의 받지 않도록 12dB/oct·낮은 Q) */
@@ -3161,11 +3564,18 @@ function tickLive(nowMs) {
     const y = trackPitch(ds, off, W, 16000, 60, 1250);
     if (y.clarity > 0.4) { f0 = y.f0; conf = y.clarity; }
   }
-  /* 배음 일관성: f0(또는 2f0) 근처에 뚜렷한 음조 피크가 있는지 확인해 잡음·잔향을 걸러 낸다 */
-  if (f0 > 0 && L.specBuf && L.analyser) {
+  /* v5: 스펙트럼은 한 번만 읽어 음조 판정·정밀 지표·그래프가 함께 쓴다 */
+  let specBinHz = 0;
+  if (strong && L.specBuf && L.analyser) {
     try {
       L.analyser.getFloatFrequencyData(L.specBuf);
-      const binHz = sr / L.analyser.fftSize;
+      specBinHz = sr / L.analyser.fftSize;
+    } catch (e) { specBinHz = 0; }
+  }
+  /* 배음 일관성: f0(또는 2f0) 근처에 뚜렷한 음조 피크가 있는지 확인해 잡음·잔향을 걸러 낸다 */
+  if (f0 > 0 && specBinHz > 0) {
+    try {
+      const binHz = specBinHz;
       const n = L.specBuf.length;
       const peak = (f) => {
         let mx = -160;
@@ -3236,12 +3646,86 @@ function tickLive(nowMs) {
   if (L.cal && ((L.now - L.cal.t0 >= 1.0 && L.cal.samples.length >= 4) || L.now - L.cal.t0 >= 2.0)) finishCalibration();
 
   const tilt = f0 > 0 && voiced ? harmonicTilt(ds, 16000, f0) : { bright: -32, h1h2: null, ring: null };
+
+  /* v5 — 정밀 음향 추정치 (한 프레임). EMA(τ≈0.32s)로 부드럽게 하되 즉각 반응은 유지 */
+  let v5 = null;
+  const vT = voiceType();
+  const f0Usable = f0 >= vT.f0Lo * 0.72 && f0 <= vT.f0Hi * 1.35;
+  if (reliable && f0Usable && specBinHz > 0 && L.envRaw && L.envAt && L.now - L.envAt < 0.45) {
+    const addR = clamp(0.5 - (tilt.h1h2 == null ? 4 : tilt.h1h2) / 42, 0, 1);
+    const raw = v5Measure({
+      spec: L.specBuf, binHz: specBinHz, n: L.specBuf.length,
+      f0, f1, f2, f3, env: L.envRaw, h1h2: tilt.h1h2, bright: tilt.bright,
+      add: addR, stretch: stretchOf(f0), vkey, scale: L.smooth ? L.smooth.scale : 0,
+    });
+    const SMOOTH_KEYS = ['nasal', 'cq', 'palatal', 'focusRaw', 'ct', 'ta', 'contact', 'sf', 'dark', 'tw', 'hiRatio', 'lowc', 'coverN'];
+    if (!L.v5s) {
+      L.v5s = {};
+      for (const key of SMOOTH_KEYS) L.v5s[key] = raw[key];
+      L.v5s.h = raw.h;
+    } else {
+      const dtv = L.v5At ? clamp((nowMs - L.v5At) / 1000, 0.02, 0.3) : 0.05;
+      const a = 1 - Math.exp(-dtv / 0.32);
+      for (const key of SMOOTH_KEYS) {
+        if (typeof raw[key] === 'number' && isFinite(raw[key])) L.v5s[key] = lerp(L.v5s[key], raw[key], a);
+      }
+      L.v5s.h = raw.h;
+    }
+    L.v5At = nowMs;
+    v5 = raw;
+    L.v5raw = raw;
+  }
+  /* 스펙트럼 평균 — 실시간 스펙트럼 카드와 목표 공명대 비중 */
+  if (specBinHz > 0 && L.specBuf) {
+    if (!L.specAvg || L.specAvg.length !== L.specBuf.length) {
+      L.specAvg = new Float32Array(L.specBuf.length);
+      L.specAvg.set(L.specBuf);
+    } else {
+      for (let i = 0; i < L.specAvg.length; i++) L.specAvg[i] += (L.specBuf[i] - L.specAvg[i]) * 0.22;
+    }
+    L.specAvgBinHz = specBinHz;
+  }
+  /* ⑥ 빠사지오 지도 — 음정(반음)별 평균 CQ·비음·CT/TA */
+  if (f0 > 0 && f0Usable && L.v5s) {
+    const mi = Math.round(freqToMidi(f0));
+    if (mi >= 30 && mi <= 96) {
+      const m = L.noteMap[mi] || (L.noteMap[mi] = { n: 0, cq: 0, nasal: 0, ct: 0, ta: 0, f1: 0, f2: 0 });
+      const a = m.n ? 0.16 : 1;
+      m.cq += (L.v5s.cq - m.cq) * a;
+      m.nasal += (L.v5s.nasal - m.nasal) * a;
+      m.ct += (L.v5s.ct - m.ct) * a;
+      m.ta += (L.v5s.ta - m.ta) * a;
+      if (f1 > 0) m.f1 += (f1 - m.f1) * a;
+      if (f2 > 0) m.f2 += (f2 - m.f2) * a;
+      m.n++;
+    }
+  }
+  /* ③ 음정 편차 띠 — 가장 가까운 반음 대비 cent */
+  if (f0 > 0 && f0Usable) {
+    const c = 1200 * Math.log2(f0 / midiToFreq(Math.round(freqToMidi(f0))));
+    L.driftHist.push({ t: L.now, c });
+    while (L.driftHist.length > 260) L.driftHist.shift();
+  }
+
   const frame = {
     t: L.now, f0, conf, level: rms,
     f1, f2, f3,
     bright: tilt.bright, h1h2: tilt.h1h2, ring: tilt.ring,
     vkey, vconf, vscale, voiced: reliable, held,
     rel: reliable ? clamp(0.3 + 0.7 * vconf, 0, 1) : 0,
+    /* v5 — 스캔(레가토·자음 복귀·어택·예비 호흡)이 쓰는 프레임 값 */
+    cq: reliable && L.v5s ? L.v5s.cq : null,
+    nasal: reliable && L.v5s ? L.v5s.nasal : null,
+    ct: reliable && L.v5s ? L.v5s.ct : null,
+    ta: reliable && L.v5s ? L.v5s.ta : null,
+    palatal: reliable && L.v5s ? L.v5s.palatal : null,
+    focus: reliable && L.v5s ? L.v5s.focusRaw : null,
+    lowc: reliable && L.v5s ? L.v5s.lowc : null,
+    snr,
+    pitch: CAM.sm ? CAM.sm.pitch : null,
+    yaw: CAM.sm ? CAM.sm.yaw : null,
+    roll: CAM.sm ? CAM.sm.roll : null,
+    camOk: !!(CAM.on && CAM.faceAt && nowMs - CAM.faceAt < camFreshMs()),
   };
   frame.reg = stableRegister(frame);
   L.frames.push(frame);
@@ -3282,6 +3766,7 @@ function liveFormants(ds16, f0) {
   if (!a) return null;
   const env = L.envRaw || (L.envRaw = new Float32Array(ENV_N));
   lpcEnvelope(a, ENV_FREQS, 8000, env);
+  L.envAt = L.now;
   const prior = S.cal.locked ? tractScale() : voiceType().tract;
   const lambda = S.cal.locked ? 3.2 : 1.2;
   return fitVowelEnvelope(env, prior, lambda);
@@ -3396,7 +3881,8 @@ function liveSummary() {
   const regular = gapMed > 0.02; // vibratoScan tolerates irregular spacing
   void gapMad;
   if (regular && recent.length >= 18) {
-    const v = vibratoScan(recent);
+    const vv = recent.filter((f) => f.t > now - 2.0 && f.f0 > 0 && f.conf > 0.4);
+    const v = vv.length >= 16 ? v5Vibrato(vv) : null;
     if (v && v.depth < 400 && v.rate < 15) vib = v;
   }
   let vtl = 0;
@@ -3420,6 +3906,127 @@ function liveSummary() {
     nVoiced: voiced.length,
     h1h2: hs.length >= 3 ? median(hs) : null,
   };
+}
+
+/* v5 — 프레임 배열에서 흐름 이벤트를 스캔한다 (레가토·자음 복귀·어택·예비 호흡)
+   실시간 상태 기계 대신 최근 8초를 다시 읽으므로, 프레임이 드문 기기에서도 놓치지 않는다. */
+function v5ScanFlows() {
+  const L = S.live;
+  const fr = L.frames;
+  if (fr.length < 8) return;
+  const win = fr.slice(Math.max(0, fr.length - 220));
+  const voicedAt = (f) => !!(f && f.f0 > 0 && f.conf > 0.4);
+  const cqAt = (f) => !!(f && f.cq != null);
+  const pushOnce = (arr, item, max) => {
+    if (arr.some((x) => Math.abs(x.t - item.t) < 0.45)) return false;
+    arr.push(item);
+    while (arr.length > max) arr.shift();
+    return true;
+  };
+
+  for (let i = 1; i < win.length; i++) {
+    const f = win[i], p = win[i - 1];
+
+    /* ③ 온셋: 무성 → 유성 */
+    if (voicedAt(f) && !voicedAt(p)) {
+      const onFrames = win.filter((x) => x.t >= f.t - 0.03 && x.t <= f.t + 0.2);
+      if (onFrames.length >= 2) {
+        const cls = v5OnsetClass(onFrames);
+        if (cls) pushOnce(L.onsetHist, { t: f.t, ...cls }, 6);
+      }
+    }
+
+    /* ① 레가토: 모음이 바뀌는 순간 전후 200ms의 접촉·포먼트 연속성.
+       전환 프레임이 무성/저신뢰일 수 있어 6프레임(≈0.27s) 간격으로 모음이 달라진 지점을 찾는다. */
+    const p6 = win[i - 6];
+    if (p6 && f.f0 > 0 && p6.f0 > 0 && f.vkey && p6.vkey && f.vkey !== p6.vkey && f.vconf > 0.15 && p6.vconf > 0.15) {
+      const tm = win[Math.max(0, i - 3)].t;
+      const pre = win.filter((x) => x.t >= tm - 0.2 && x.t < tm && x.f0 > 0);
+      const post = win.filter((x) => x.t >= tm && x.t <= tm + 0.2 && x.f0 > 0);
+      if (pre.length >= 2 && post.length >= 2) {
+        const pc = pre.filter((x) => x.cq != null).map((x) => x.cq);
+        const qc = post.filter((x) => x.cq != null).map((x) => x.cq);
+        const cqDelta = pc.length && qc.length ? Math.abs(median(pc) - median(qc)) : 0;
+        const all = pre.concat(post).filter((x) => x.f2 > 0);
+        let f2jump = 0;
+        for (let k = 1; k < all.length; k++) f2jump = Math.max(f2jump, Math.abs(all[k].f2 - all[k - 1].f2));
+        const near = win.filter((x) => Math.abs(x.t - tm) <= 0.09);
+        const gapN = near.filter((x) => !voicedAt(x)).length;        const pl = median(pre.map((x) => x.level).filter((x) => x > 0));
+        const minL = Math.min.apply(null, all.map((x) => x.level).filter((x) => x > 0));
+        const dip = pl > 0 ? 1 - minL / pl : 0;
+        const score = Math.round(clamp(100 - Math.min(30, cqDelta * 1.8) - Math.min(26, Math.max(0, f2jump - 110) / 6) - gapN * 11 - Math.min(20, Math.max(0, dip - 0.25) * 55), 0, 100));
+        pushOnce(L.legatoHist, {
+          t: tm, score, cqDelta, f2jump: Math.round(f2jump), gapN, dip,
+          from: p6.vkey, to: f.vkey,
+          label: score >= 75 ? '한 줄기로 이어짐' : score >= 50 ? '살짝 끊김' : '전환 순간 접촉/공명 단절',
+        }, 5);
+      }
+    }
+  }
+
+  /* ② 예비 호흡: 0.4초 이상 무성 구간 → 유성 시작 */
+  let s = -1;
+  for (let i = 0; i <= win.length; i++) {
+    const isV = i < win.length && !voicedAt(win[i]);
+    if (isV && s < 0) s = i;
+    if (!isV && s >= 0) {
+      const e = i;
+      const dur = win[Math.max(s, e - 1)].t - win[s].t;
+      if (dur >= 0.38 && e < win.length && voicedAt(win[e])) {
+        const before = win[Math.max(0, e - 1)];
+        const after = win[e];
+        const camMove = (before.pitch != null && after.pitch != null)
+          ? Math.abs(after.pitch - before.pitch) + 0.4 * Math.abs((after.yaw || 0) - (before.yaw || 0)) + 0.4 * Math.abs((after.roll || 0) - (before.roll || 0))
+          : null;
+        const gap = win.slice(s, e).map((x) => x.level).filter((x) => x > 0);
+        const last4 = gap.slice(-4);
+        const gMed = gap.length ? median(gap) : 0;
+        const spike = last4.length && gMed > 0 ? 20 * Math.log10(Math.max.apply(null, last4) / gMed) : 0;
+        let type = 'normal', label = '무난한 예비 호흡', tone = 'good';
+        let msg = '들숨이 짧지도 길지도 않게 들어갔어요 · 이 감각을 유지';
+        if ((camMove != null && camMove >= 3.5) || dur < 0.45 || spike > 7) {
+          type = 'shallow'; label = '턱/고개 들림·얕은 들이쉼'; tone = 'warn';
+          msg = (camMove != null && camMove >= 3.5)
+            ? '들숨 때 고개·턱이 들렸어요 · 시선은 정면, 턱은 살짝 당기고 갈비를 옆으로 열어 조용히 들이쉬세요'
+            : '들숨이 짧거나 목으로 급하게 들어갔어요 · 0.6초 정도 코로 조용히 채운 뒤 시작하세요';
+        } else if (camMove == null) {
+          type = 'normal'; label = '무난한 예비 호흡 (카메라 꺼짐)'; tone = 'soft';
+          msg = '카메라를 켜면 들숨 때 고개·턱 움직임까지 함께 봅니다';
+        }
+        pushOnce(L.prepHist, { t: after.t, type, label, tone, msg, dur, camMove, spike, note: noteLabel(after.f0) }, 5);
+      }
+      s = -1;
+    }
+  }
+
+  /* ④ 자음·무성 구간 뒤 복귀 시간 — CQ가 끊긴 구간(0.06–0.35s)을 기준으로 */
+  s = -1;
+  for (let i = 0; i < win.length; i++) {
+    const isU = !cqAt(win[i]);
+    if (isU && s < 0 && i > 0 && cqAt(win[i - 1])) s = i;
+    if (!isU && s >= 0) {
+      const e = i;
+      const dur = win[e - 1].t - win[s].t;
+      if (dur >= 0.06 && dur <= 0.35 && e > 1) {
+        const rec = v5Recovery(win, s, e);
+        if (rec) pushOnce(L.recHist, { t: win[e].t, ...rec, gap: Math.round(dur * 1000) }, 5);
+      }
+      s = -1;
+    }
+  }
+
+  const lastOf = (arr) => (arr && arr.length ? arr[arr.length - 1] : null);
+  const avg = (arr, key) => (arr && arr.length ? Math.round(arr.slice(-4).reduce((a, x) => a + x[key], 0) / Math.min(4, arr.length)) : null);
+  L.flows = {
+    onset: lastOf(L.onsetHist),
+    prep: lastOf(L.prepHist),
+    recovery: lastOf(L.recHist),
+    legato: lastOf(L.legatoHist),
+    legatoAvg: avg(L.legatoHist, 'score'),
+    recoveryAvg: avg(L.recHist, 'ms'),
+    onsetBalanced: L.onsetHist.slice(-5).filter((x) => x.key === 'balanced').length,
+  };
+  L.flowAt = performance.now();
 }
 
 function buildLiveImage() {
@@ -4488,6 +5095,815 @@ function updateVoicePanels(ev) {
   setTone($('sgTongueState'), ev.tongue.backed ? 'warn' : 'good');
 }
 
+/* ============================================================
+   v5 — 정밀 분석 UI · 맞춤 연습 처방 · 드릴 게이트
+   모든 수치는 '음향 추정'임을 화면에 함께 적는다.
+   ============================================================ */
+const DRILL = { on: false, done: false, key: null, item: null, holdStart: 0, count: 0, target: 5, holdMs: 3000, msg: '', lastItems: [] };
+
+function v5Fresh() {
+  const L = S.live;
+  return !!(L.v5s && L.v5At && performance.now() - L.v5At < 1500);
+}
+function v5RecentFrames(sec) {
+  const L = S.live;
+  return L.frames.filter((f) => f.t > L.now - sec);
+}
+function v5Tone(el, tone) {
+  if (!el) return;
+  el.classList.remove('tone-good', 'tone-warn', 'tone-soft', 'tone-idle');
+  el.classList.add('tone-' + tone);
+}
+function v5SetSplit(fillId, lId, rId, left, right, lText, rText) {
+  const f = $(fillId);
+  if (f) f.style.width = clamp(left, 0, 100).toFixed(1) + '%';
+  txt(lId, lText);
+  txt(rId, rText);
+}
+function v5SpecShare(lo, hi) {
+  const L = S.live;
+  const sp = L.specAvg, bz = L.specAvgBinHz;
+  if (!sp || !bz) return null;
+  const band = specBandDb(sp, bz, lo, hi, sp.length);
+  const ref = specBandDb(sp, bz, 500, 1500, sp.length);
+  if (!isFinite(band) || !isFinite(ref) || band < -110) return null;
+  return clamp(50 + 2.4 * (band - ref + 18), 0, 100);
+}
+function v5DriftNow() {
+  const h = S.live.driftHist;
+  if (!h || !h.length) return null;
+  const last = h[h.length - 1];
+  const seg = h.filter((x) => x.t >= last.t - 0.8);
+  const slope = seg.length > 2 ? seg[seg.length - 1].c - seg[0].c : 0;
+  return { c: last.c, slope };
+}
+
+/* ---- 맞춤 연습 처방 후보 ---- */
+function v5RxBuild(ui) {
+  const s = S.live.v5s;
+  if (!s || !ui) return [];
+  const items = [];
+  const push = (o) => items.push(o);
+  if (s.nasal >= 40) push({
+    key: 'nasal', sev: (s.nasal - 28) * 1.3,
+    title: '비음(코소리) 줄이기',
+    why: '비음 추정 ' + Math.round(s.nasal) + '% · 구강 공명보다 코 울림이 앞서요',
+    drill: '코를 가볍게 막고 [아] 5초 → 코를 뗀 뒤 같은 느낌으로 [아] 5초 (3회)',
+    cue: '“응—응”으로 연구개를 올린 감각을 기억하고, [아]에서 코가 울리지 않게',
+    goal: { type: 'range', lo: 0, hi: 30, label: '비음 30% 이하' },
+  });
+  if (s.cq < 42) push({
+    key: 'cqLow', sev: (44 - s.cq) * 1.6,
+    title: '성대 접촉 살짝 더 (기식성 줄이기)',
+    why: '접촉률(CQ 추정) ' + Math.round(s.cq) + '% · 성문이 덜 닫혀 바람이 섞여요',
+    drill: '“아—아”를 3초씩 3번, 두 번째마다 숨을 덜 내보내고 성대를 닫는 느낌으로',
+    cue: '숨을 참지 말고, 공기를 줄이며 성대를 살짝 만나는 느낌',
+    goal: { type: 'range', lo: 45, hi: 70, label: '접촉률 45–70%' },
+  });
+  if (s.cq > 70) push({
+    key: 'cqHigh', sev: (s.cq - 66) * 1.6,
+    title: '성대 과접촉 풀기',
+    why: '접촉률(CQ 추정) ' + Math.round(s.cq) + '% · 성대를 눌러 닫고 있어요',
+    drill: '[흐—으] 5초로 성문을 가볍게 연 뒤, 같은 높이에서 [아] 3초',
+    cue: '턱·설골을 놓고 하복부 탄성만으로 호흡을 얹기',
+    goal: { type: 'range', lo: 40, hi: 68, label: '접촉률 40–68%' },
+  });
+  if (ui.depth && ui.depth.score < 55) push({
+    key: 'depth', sev: (58 - ui.depth.score) * 1.1,
+    title: '호흡 깊이·아포지오 잡기',
+    why: '호흡 깊이 추정 ' + ui.depth.score + '% · 음량·음정 흔들림과 얕은 지지가 함께 보여요',
+    drill: '“스”로 5초 천천히 내보내기 ×3 → 같은 압력으로 [아] 5초 유지',
+    cue: '갈비가 옆으로 열린 채 천천히 버티는 느낌, 배를 밀어내지 않기',
+    goal: { type: 'range', lo: 60, hi: 100, label: '호흡 깊이 60% 이상' },
+  });
+  if (s.palatal < 40) push({
+    key: 'velar', sev: (42 - s.palatal) * 1.2,
+    title: '앞쪽(경구개) 초점 높이기',
+    why: '경구개 ' + Math.round(s.palatal) + '% · 연구개 쪽(뒤)으로 소리가 기울어요',
+    drill: '[이]→[에]를 5초씩, 윗니 뒤 경구개에 소리가 닿는 느낌으로',
+    cue: '웃는 얼굴로 광대를 올리고, 혀끝을 아래 치아 뒤에 두기',
+    goal: { type: 'range', lo: 40, hi: 62, label: '경구개 40–62%' },
+  });
+  if (s.palatal > 62) push({
+    key: 'palatal', sev: (s.palatal - 58) * 1.1,
+    title: '뒤쪽(연구개) 공명도 살리기',
+    why: '경구개 ' + Math.round(s.palatal) + '% · 소리가 앞쪽으로만 몰려 있어요',
+    drill: '[오]→[우]를 둥글게 5초씩, 목 안쪽이 열린 느낌으로',
+    cue: '하품 전 입안처럼 연구개를 올리고, F1을 낮게 유지',
+    goal: { type: 'range', lo: 38, hi: 60, label: '경구개 38–60%' },
+  });
+  if (ui.focus && ui.focus.active && ui.focus.score < 55) push({
+    key: 'focus', sev: (58 - ui.focus.score) * 1.1,
+    title: '고음 초점 전방으로 모으기',
+    why: '고음 초점 추정 ' + ui.focus.score + '% · ' + ui.focus.label,
+    drill: '[아]를 고음에서 2초 3번, 광대를 올리고 2–4kHz 링을 느끼며',
+    cue: '소리가 윗니·광대 앞쪽에 모인다고 생각하고, 턱을 들지 않기',
+    goal: { type: 'range', lo: 55, hi: 100, label: '고음 초점 55% 이상' },
+  });
+  items.sort((a, b) => b.sev - a.sev);
+  if (!items.length) {
+    items.push({
+      key: 'keep', sev: 0,
+      title: '지금 좋은 균형 유지하기',
+      why: '비음·접촉·호흡 깊이가 모두 권장 범위에 들어와요',
+      drill: '[아]·[이]·[오]를 5초씩 이어 부르며 모음이 바뀔 때 접촉이 무너지지 않는지 확인',
+      cue: '같은 지지 위에서 모음만 바뀌는 느낌',
+      goal: null,
+    });
+  }
+  return items.slice(0, 3);
+}
+
+function v5RenderRx(ui) {
+  const list = $('rxList');
+  if (!list) return;
+  const items = v5RxBuild(ui);
+  DRILL.lastItems = items;
+  txt('rxLead', items[0] && items[0].sev > 0
+    ? '지금 가장 먼저 고칠 한 가지부터 · 목표를 3초 유지하면 1회 성공'
+    : '지금 측정으로는 크게 어긋난 곳이 없어요 · 유지 드릴을 권합니다');
+  txt('v5RxLine', items[0].title + ' · ' + items[0].cue);
+  list.innerHTML = items.map((it, idx) => {
+    const btn = it.goal
+      ? '<button class="mini-btn rx-start' + (DRILL.on && DRILL.key === it.key ? ' is-on' : '') + '" type="button" data-rx="' + it.key + '">' + (DRILL.on && DRILL.key === it.key ? '드릴 중…' : '이 드릴 시작') + '</button>'
+      : '';
+    return '<li class="rx-item' + (idx === 0 ? ' top' : '') + '">' +
+      '<div class="rx-top"><b>' + it.title + '</b><span class="rx-sev">' + (idx === 0 ? '우선' : '다음') + '</span></div>' +
+      '<p class="rx-why">' + it.why + '</p>' +
+      '<p class="rx-drill"><i>연습</i>' + it.drill + '</p>' +
+      '<p class="rx-cue"><i>감각</i>' + it.cue + '</p>' +
+      '<div class="rx-foot"><span class="rx-goal">' + (it.goal ? '🎯 ' + it.goal.label + ' · 3초 유지 × 5회' : '🎯 유지 드릴') + '</span>' + btn + '</div>' +
+      '</li>';
+  }).join('');
+}
+
+/* ---- 드릴 게이트 ---- */
+function v5DrillValue(key, ui) {
+  const s = S.live.v5s;
+  if (!s) return null;
+  if (key === 'nasal') return s.nasal;
+  if (key === 'cqLow' || key === 'cqHigh') return s.cq;
+  if (key === 'depth') return ui.depth ? ui.depth.score : null;
+  if (key === 'velar' || key === 'palatal') return s.palatal;
+  if (key === 'focus') return ui.focus && ui.focus.active ? ui.focus.score : null;
+  return null;
+}
+function v5DrillStart(key) {
+  const item = (DRILL.lastItems || []).find((x) => x.key === key);
+  if (!item || !item.goal) return;
+  DRILL.on = true;
+  DRILL.done = false;
+  DRILL.key = key;
+  DRILL.item = item;
+  DRILL.holdStart = 0;
+  DRILL.count = 0;
+  DRILL.msg = '3초 유지하면 1회 성공 · 소리를 내면 바로 판정합니다';
+  clearTimeout(DRILL.hideT);
+  const box = $('drillBox');
+  if (box) box.hidden = false;
+  txt('drillName', item.title);
+  txt('drillGoal', '🎯 ' + item.goal.label + ' · 3초 유지 × ' + DRILL.target + '회');
+  v5DrillPaint();
+}
+function v5DrillStop() {
+  DRILL.on = false;
+  DRILL.holdStart = 0;
+  const box = $('drillBox');
+  if (box) box.hidden = true;
+}
+function v5DrillPaint() {
+  txt('drillCount', DRILL.count + ' / ' + DRILL.target);
+  txt('drillMsg', DRILL.msg || '');
+  const track = $('drillTrack');
+  if (track) track.classList.toggle('is-done', DRILL.done);
+}
+function v5DrillTick(now, ui) {
+  if (!DRILL.on) return;
+  const v = v5DrillValue(DRILL.key, ui);
+  const g = DRILL.item && DRILL.item.goal;
+  if (v == null || !g) {
+    DRILL.holdStart = 0;
+    DRILL.msg = '소리를 내면 목표를 판정합니다';
+    if ($('drillHold')) $('drillHold').style.width = '0%';
+    v5DrillPaint();
+    return;
+  }
+  const ok = v >= g.lo && v <= g.hi;
+  if (ok) {
+    if (!DRILL.holdStart) DRILL.holdStart = now;
+    const p = clamp((now - DRILL.holdStart) / DRILL.holdMs, 0, 1);
+    if ($('drillHold')) $('drillHold').style.width = (100 * p).toFixed(1) + '%';
+    if (p >= 1) {
+      DRILL.count++;
+      DRILL.holdStart = now;
+      DRILL.msg = DRILL.count >= DRILL.target ? '목표 5회 달성! 이 드릴을 마쳤어요' : '성공 +1 · 그대로 유지해 보세요';
+      if (S.session && S.session.events) S.session.events.push({ type: 'drill', key: DRILL.key, at: S.live.now });
+      if (DRILL.count >= DRILL.target) {
+        DRILL.done = true;
+        DRILL.on = false;
+        if ($('drillHold')) $('drillHold').style.width = '100%';
+      }
+      v5DrillPaint();
+      return;
+    }
+    DRILL.msg = '지금 ' + Math.round(v) + ' · 유지 중';
+  } else {
+    DRILL.holdStart = 0;
+    if ($('drillHold')) $('drillHold').style.width = '0%';
+    DRILL.msg = '지금 ' + Math.round(v) + ' · 목표 ' + (g.lo > 0 ? g.lo + '–' : '') + g.hi + '로 돌아오세요';
+  }
+  v5DrillPaint();
+}
+
+function v5FoldBoot() {
+  /* 접기/펼치기 상태를 기기에 기억한다 — 연습 중 화면이 길어지지 않게 */
+  for (const d of document.querySelectorAll('details.v5-fold')) {
+    if (!d.id) continue;
+    const key = 'vtl.v5fold.' + d.id;
+    try {
+      const v = localStorage.getItem(key);
+      if (v === '1') d.open = true;
+      else if (v === '0') d.open = false;
+    } catch (e) { /* storage unavailable */ }
+    d.addEventListener('toggle', () => {
+      try { localStorage.setItem(key, d.open ? '1' : '0'); } catch (e) { /* ignore */ }
+      if (d.open && d.id === 'foldViz') { drawSpectrum(); drawPassaggioMap(); }
+    });
+  }
+}
+
+function v5OnsetHistRender() {
+  const el = $('onsetHist');
+  if (!el) return;
+  const now = performance.now();
+  if (now - (S.live.onsetPaintAt || 0) < 500) return;
+  S.live.onsetPaintAt = now;
+  const arr = S.live.onsetHist.slice(-5);
+  if (!arr.length) {
+    if (el.innerHTML !== '<span class="oh-empty">어택 이력 없음</span>') el.innerHTML = '<span class="oh-empty">어택 이력 없음</span>';
+    return;
+  }
+  el.innerHTML = arr.map((x) => {
+    const short = x.key === 'balanced' ? '균형' : x.key === 'hard' ? '경성' : '기식';
+    const tone = x.tone === 'good' ? 'good' : x.tone === 'warn' ? 'warn' : 'soft';
+    return '<span class="oh-chip ' + tone + '" title="' + x.label + ' · 상승 ' + Math.round(x.rise) + 'ms">' + short + '</span>';
+  }).join('');
+}
+
+/* ---- 메인 갱신 ---- */
+function updateV5(ev) {
+  const L = S.live;
+  const now = performance.now();
+  const s = L.v5s;
+  const live = S.mode === 'live';
+  if (live && L.frames.length && now - (L.flowAt || 0) > 320) v5ScanFlows();
+
+  /* 성대 단면 CT/TA */
+  if (s) {
+    txt('foldCt', Math.round(s.ct) + '%');
+    txt('foldTa', Math.round(s.ta) + '%');
+    txt('foldContact', Math.round(s.contact) + '%');
+  }
+
+  const rec = v5RecentFrames(2.6);
+  const hz = ev && ev.f0 > 0 ? ev.f0 : (L.frames.length ? L.frames[L.frames.length - 1].f0 : 0);
+  const ready = !!(s && v5Fresh() && live);
+  const ui = { depth: ready ? v5Depth(rec, camStillScore()) : null };
+  ui.vib = L.summary && L.summary.vib ? L.summary.vib : null;
+  ui.focus = ready ? v5Focus(rec, hz, s) : null;
+  ui.split = ready ? v5StyleSplit(s, ui.vib) : null;
+  ui.leak = ready ? v5Leak(rec, s, ev && ev.tension ? ev.tension.score : null, ev ? ev.ring : null, ui.depth ? ui.depth.score : null) : null;
+  ui.camStill = camStillScore();
+
+  if (!ready) {
+    for (const id of ['v5Cq', 'v5Nasal', 'v5Focus', 'v5Depth', 'coreCq', 'coreNasal', 'coreDepth', 'coreFocus']) txt(id, '—');
+    for (const id of ['v5CqBar', 'v5NasalBar', 'v5FocusBar', 'v5DepthBar', 'coreCqBar', 'coreNasalBar', 'coreDepthBar', 'coreFocusBar']) setBar(id, 0);
+    txt('coreCqSub', '균형 45–65'); txt('coreNasalSub', '구강 위주 <30');
+    txt('coreDepthSub', '깊은 지지 ≥60'); txt('coreFocusSub', '앞쪽 초점 ≥58');
+    txt('v5CqSub', live ? '소리를 내면 측정' : '실시간 마이크에서 측정');
+    txt('v5NasalSub', '구강 위주 ↔ 과비음');
+    txt('v5FocusSub', '고음에서 2–4kHz 집중도');
+    txt('v5DepthSub', '얕은 흉식 ↔ 깊은 아포지오');
+    v5SetSplit('v5PalatalFill', 'v5PalatalL', 'v5PalatalR', 50, 50, '경구개 50%', '연구개 50%');
+    v5SetSplit('v5StyleFill', 'v5ClassicL', 'v5StyleR', 50, 50, '성악 50%', '보컬 50%');
+    txt('v5PalatalK', '50 : 50');
+    txt('v5StyleK', '50 : 50');
+    v5Tone($('v5LeakBadge'), 'idle');
+    txt('v5LeakBadge', '측정 대기');
+    txt('v5LeakMsg', '실시간 마이크를 켜고 소리를 내면 누출 원인을 판정합니다');
+    txt('v5VibRate', '—'); txt('v5VibDepth', '—'); txt('v5VibReg', '—'); txt('v5VibStatus', '실시간 마이크에서 측정');
+    txt('v5OnsetBadge', '대기'); v5Tone($('v5OnsetBadge'), 'idle');
+    txt('v5OnsetMsg', '첫소리를 내면 기식성·균형·경성 어택을 판별합니다');
+    v5OnsetHistRender();
+    txt('v5PrepBadge', '대기'); v5Tone($('v5PrepBadge'), 'idle');
+    txt('v5PrepMsg', '프레이즈 전 들숨을 함께 봅니다');
+    txt('v5Legato', '—'); txt('v5LegatoSub', '모음이 바뀌는 순간의 접촉·공명 연결');
+    txt('v5Recovery', '—'); txt('v5RecoverySub', '자음 뒤 공명·접촉 회복');
+    txt('driftNow', '—'); txt('driftTrend', '중심');
+    drawSpectrum();
+    drawDrift();
+    drawVibSpark(null);
+    v5DrillTick(now, ui);
+    return;
+  }
+
+  /* ② 접촉률 */
+  const cq = Math.round(s.cq);
+  txt('v5Cq', cq + '%');
+  txt('coreCq', cq + '%');
+  setBar('v5CqBar', s.cq / 100);
+  setBar('coreCqBar', s.cq / 100);
+  const cqLab = cq < 35 ? '기식성 (덜 닫힘)' : cq < 45 ? '약간 기식' : cq <= 65 ? '균형 접촉' : cq <= 75 ? '단단한 접촉' : '압착·과접촉';
+  txt('v5CqSub', cqLab);
+  txt('coreCqSub', cqLab);
+  v5Tone($('v5CqSub'), cq >= 45 && cq <= 65 ? 'good' : 'warn');
+  v5Tone($('coreCqSub'), cq >= 45 && cq <= 65 ? 'good' : 'warn');
+
+  /* ① 비음 */
+  const nas = Math.round(s.nasal);
+  txt('v5Nasal', nas + '%');
+  txt('coreNasal', nas + '%');
+  setBar('v5NasalBar', s.nasal / 100);
+  setBar('coreNasalBar', s.nasal / 100);
+  const nasLab = nas < 30 ? '구강 공명 위주' : nas <= 55 ? '적정 비강 울림' : nas <= 65 ? '다소 콧소리' : '과비음 (연구개 하강 의심)';
+  txt('v5NasalSub', nasLab);
+  txt('coreNasalSub', nasLab);
+  v5Tone($('v5NasalSub'), nas <= 55 ? 'good' : 'warn');
+  v5Tone($('coreNasalSub'), nas <= 55 ? 'good' : 'warn');
+
+  /* ⑤ 고음 초점 */
+  if (ui.focus) {
+    txt('v5Focus', ui.focus.score + '%');
+    txt('coreFocus', ui.focus.score + '%');
+    setBar('v5FocusBar', ui.focus.score / 100);
+    setBar('coreFocusBar', ui.focus.score / 100);
+    txt('v5FocusSub', ui.focus.label + (ui.focus.active ? '' : ' · 기준 음역 참고'));
+    txt('coreFocusSub', ui.focus.label + (ui.focus.active ? '' : ' · 참고'));
+    v5Tone($('v5FocusSub'), ui.focus.score >= 58 ? 'good' : 'warn');
+    v5Tone($('coreFocusSub'), ui.focus.score >= 58 ? 'good' : 'warn');
+  }
+
+  /* ⑦ 경구개 : 연구개 */
+  const pal = Math.round(s.palatal);
+  v5SetSplit('v5PalatalFill', 'v5PalatalL', 'v5PalatalR', pal, 100 - pal, '경구개 ' + pal + '%', '연구개 ' + (100 - pal) + '%');
+  txt('v5PalatalK', pal + ' : ' + (100 - pal));
+
+  /* ⑧ 성악 : 보컬 */
+  const sp = ui.split;
+  v5SetSplit('v5StyleFill', 'v5ClassicL', 'v5StyleR', sp.classical, sp.vocal, '성악 ' + sp.classical + '%', '보컬 ' + sp.vocal + '%');
+  txt('v5StyleK', sp.classical + ' : ' + sp.vocal);
+
+  /* ④ 호흡 누출 */
+  const lk = ui.leak;
+  if (lk) {
+    txt('v5LeakBadge', lk.label);
+    v5Tone($('v5LeakBadge'), lk.key === 'none' ? 'good' : 'warn');
+    txt('v5LeakMsg', lk.msg);
+  }
+
+  /* ⑩ 호흡 깊이 */
+  const dp = ui.depth;
+  if (dp) {
+    txt('v5Depth', dp.score + '%');
+    txt('coreDepth', dp.score + '%');
+    setBar('v5DepthBar', dp.score / 100);
+    setBar('coreDepthBar', dp.score / 100);
+    txt('v5DepthSub', dp.label);
+    txt('coreDepthSub', dp.label);
+    v5Tone($('v5DepthSub'), dp.score >= 60 ? 'good' : dp.score >= 40 ? 'soft' : 'warn');
+    v5Tone($('coreDepthSub'), dp.score >= 60 ? 'good' : dp.score >= 40 ? 'soft' : 'warn');
+  }
+
+  /* ⑤ 비브라토 */
+  const vb = ui.vib;
+  if (vb && vb.depth >= 4) {
+    txt('v5VibRate', vb.rate.toFixed(1) + ' Hz');
+    txt('v5VibDepth', '±' + vb.depth.toFixed(0) + '¢');
+    txt('v5VibReg', (vb.reg == null ? '—' : vb.reg + '%'));
+    txt('v5VibStatus', vb.status);
+    v5Tone($('v5VibStatus'), vb.rate >= 4.5 && vb.rate <= 7.1 && vb.depth >= 22 && vb.depth <= 110 ? 'good' : 'warn');
+  } else {
+    txt('v5VibRate', '—'); txt('v5VibDepth', '—'); txt('v5VibReg', '—');
+    txt('v5VibStatus', '충분히 길게 소리를 내면 계산됩니다');
+  }
+
+  /* ③ 첫소리 어택 · ② 예비 호흡 · ① 레가토 · ④ 자음 복귀 */
+  const on = L.flows && L.flows.onset;
+  if (on) {
+    txt('v5OnsetBadge', on.label);
+    v5Tone($('v5OnsetBadge'), on.tone);
+    txt('v5OnsetMsg', on.msg);
+  }
+  v5OnsetHistRender();
+  const pr = L.flows && L.flows.prep;
+  if (pr) {
+    txt('v5PrepBadge', pr.label);
+    v5Tone($('v5PrepBadge'), pr.tone);
+    txt('v5PrepMsg', pr.msg + (pr.note !== '—' ? ' · ' + pr.note + ' 진입' : ''));
+  }
+  const lg = L.flows && L.flows.legato;
+  txt('v5Legato', L.flows && L.flows.legatoAvg != null ? L.flows.legatoAvg + '%' : '—');
+  if (lg) {
+    txt('v5LegatoSub', (lg.from ? '[' + lg.from + ']→[' + lg.to + '] · ' : '') + lg.label);
+    v5Tone($('v5LegatoSub'), lg.score >= 75 ? 'good' : 'warn');
+  }
+  const rc = L.flows && L.flows.recovery;
+  txt('v5Recovery', rc ? (rc.ms <= 20 ? '즉시' : rc.ms + ' ms') : '—');
+  if (rc) {
+    txt('v5RecoverySub', '직전 접촉 ' + Math.round(rc.preCq) + '%로 복귀 · ' + (rc.ms <= 180 ? '빠른 회복' : rc.ms <= 300 ? '보통' : '느린 회복'));
+    v5Tone($('v5RecoverySub'), rc.ms <= 200 ? 'good' : 'warn');
+  }
+
+  /* ③ 음정 편차 */
+  const dr = v5DriftNow();
+  if (dr) {
+    txt('driftNow', (dr.c >= 0 ? '+' : '') + Math.round(dr.c) + '¢');
+    txt('driftTrend', dr.slope > 2.5 ? '샤프 쪽으로' : dr.slope < -2.5 ? '플랫 쪽으로' : '중심 유지');
+    v5Tone($('driftTrend'), Math.abs(dr.c) <= 10 ? 'good' : Math.abs(dr.c) <= 25 ? 'soft' : 'warn');
+  }
+
+  /* 성도 뷰 연구개 추정 */
+  if ($('sgVelum')) {
+    txt('sgVelum', nas <= 35 ? '닫힘 (비음 ' + nas + '%)' : '내려앉음 의심 ' + nas + '%');
+  }
+  if ($('sgBadgeNasal')) txt('sgBadgeNasal', nas <= 35 ? '비강 닫힘 ' + (100 - nas) + '%' : '비강 열림 추정 ' + nas + '%');
+
+  /* 스펙트럼 · 지도 */
+  const clsBand = styleMode() === 'classical' ? [2500, 3500] : [3000, 4000];
+  const share = v5SpecShare(clsBand[0], clsBand[1]);
+  txt('specShare', share == null ? '—' : '적중 ' + Math.round(share) + '%');
+  txt('specBand', styleMode() === 'classical' ? '가수 포먼트 2.5–3.5kHz' : '트웽·명료도 3–4kHz');
+  drawSpectrum();
+  if (now - (L.pmapAt || 0) > 400) { L.pmapAt = now; drawPassaggioMap(); }
+  drawDrift();
+  drawVibSpark(ui.vib);
+
+  v5DrillTick(now, ui);
+  if (now - (L.rxAt || 0) > 900) { L.rxAt = now; v5RenderRx(ui); }
+}
+
+function camStillScore() {
+  if (!(CAM.on && CAM.sm && CAM.delta)) return null;
+  const d = CAM.delta;
+  const v = Math.abs(d.pitchDelta) + Math.abs(CAM.sm.yaw) * 0.35 + Math.abs(CAM.sm.roll) * 0.35;
+  return clamp(1 - v / 9, 0, 1);
+}
+
+/* ---- 그래프: 비브라토 스파크라인 ---- */
+function drawVibSpark(vb) {
+  const cv = $('vibSpark');
+  if (!cv) return;
+  const { w, h } = fitCanvas(cv);
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(6,17,26,0.9)';
+  g.fillRect(0, 0, w, h);
+  g.strokeStyle = 'rgba(255,255,255,0.08)';
+  g.beginPath(); g.moveTo(0, h / 2); g.lineTo(w, h / 2); g.stroke();
+  const wave = S.live.vibWave || (vb && vb.wave) || [];
+  const arr = (vb && vb.wave && vb.wave.length) ? vb.wave : wave;
+  if (!arr || arr.length < 2) {
+    g.fillStyle = 'rgba(180,220,230,0.45)';
+    g.font = '9px Pretendard, system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.fillText('비브라토 파형', w / 2, h / 2 + 3);
+    return;
+  }
+  let mxc = 1;
+  for (const p of arr) mxc = Math.max(mxc, Math.abs(p.c));
+  g.beginPath();
+  for (let i = 0; i < arr.length; i++) {
+    const x = (i / (arr.length - 1)) * w;
+    const y = h / 2 - (arr[i].c / mxc) * (h / 2 - 3);
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  }
+  g.strokeStyle = 'rgba(94,234,212,0.95)';
+  g.lineWidth = 1.6;
+  g.stroke();
+  g.fillStyle = 'rgba(190,225,235,0.5)';
+  g.font = '8px "JetBrains Mono", monospace';
+  g.textAlign = 'left';
+  g.fillText('±' + Math.round(mxc) + '¢', 3, 10);
+}
+
+/* ---- 그래프: ±50센트 편차 띠 ---- */
+function drawDrift() {
+  const cv = $('driftCanvas');
+  if (!cv) return;
+  const { w, h } = fitCanvas(cv);
+  const g = cv.getContext('2d');
+  const L = S.live;
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(6,17,26,0.92)';
+  g.fillRect(0, 0, w, h);
+  const mid = h / 2, amp = h / 2 - 2;
+  const yOf = (c) => mid - (clamp(c, -50, 50) / 50) * amp;
+  g.fillStyle = 'rgba(16,185,129,0.14)';
+  g.fillRect(0, yOf(10), w, yOf(-10) - yOf(10));
+  g.fillStyle = 'rgba(251,191,36,0.07)';
+  g.fillRect(0, yOf(25), w, yOf(10) - yOf(25));
+  g.fillRect(0, yOf(-10), w, yOf(-25) - yOf(-10));
+  g.strokeStyle = 'rgba(16,185,129,0.55)';
+  g.beginPath(); g.moveTo(0, yOf(0)); g.lineTo(w, yOf(0)); g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,0.10)';
+  for (const c of [25, -25]) { g.beginPath(); g.moveTo(0, yOf(c)); g.lineTo(w, yOf(c)); g.stroke(); }
+  const hist = L.driftHist || [];
+  if (hist.length < 2) {
+    g.fillStyle = 'rgba(180,220,230,0.45)';
+    g.font = '8.5px Pretendard, system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.fillText('소리를 내면 ±50¢ 편차가 흐릅니다', w / 2, mid + 3);
+    return;
+  }
+  const now = hist[hist.length - 1].t;
+  const span = 6;
+  const xOf = (t) => w - ((now - t) / span) * w;
+  g.beginPath();
+  let pen = false;
+  for (const p of hist) {
+    if (p.t < now - span) { pen = false; continue; }
+    const x = xOf(p.t), y = yOf(p.c);
+    if (!pen) { g.moveTo(x, y); pen = true; } else g.lineTo(x, y);
+  }
+  g.strokeStyle = 'rgba(94,234,212,0.95)';
+  g.lineWidth = 1.6;
+  g.stroke();
+  const last = hist[hist.length - 1];
+  g.fillStyle = Math.abs(last.c) <= 10 ? '#34d399' : Math.abs(last.c) <= 25 ? '#fbbf24' : '#fb7185';
+  g.beginPath(); g.arc(w - 3, yOf(last.c), 3, 0, TAU); g.fill();
+  g.fillStyle = 'rgba(190,225,235,0.5)';
+  g.font = '8px "JetBrains Mono", monospace';
+  g.textAlign = 'left';
+  g.fillText('♯ +50', 3, 10);
+  g.textAlign = 'left';
+  g.fillText('♭ −50', 3, h - 3);
+}
+
+/* ---- 그래프: 실시간 스펙트럼 + 목표 공명대 ---- */
+function drawSpectrum() {
+  const cv = $('specCanvas');
+  if (!cv) return;
+  const { w, h } = fitCanvas(cv);
+  const g = cv.getContext('2d');
+  const L = S.live;
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(6,17,26,0.94)';
+  g.fillRect(0, 0, w, h);
+  const padL = 24, padR = 6, padT = 16, padB = 14;
+  const IW = w - padL - padR, IH = h - padT - padB;
+  const fMin = 80, fMax = 5000;
+  const xOf = (f) => padL + (Math.log(f / fMin) / Math.log(fMax / fMin)) * IW;
+  const sp = L.specAvg, bz = L.specAvgBinHz;
+  let maxDb = -30;
+  if (sp && bz) for (let b = 1; b < sp.length; b++) { const f = b * bz; if (f >= fMin && f <= fMax) maxDb = Math.max(maxDb, sp[b]); }
+  const topDb = Math.ceil(maxDb + 6), botDb = topDb - 55;
+  const yOf = (db) => padT + (1 - clamp((db - botDb) / (topDb - botDb), 0, 1)) * IH;
+  /* 목표 공명대 */
+  const cls = styleMode() === 'classical';
+  const lo = cls ? 2500 : 3000, hi = cls ? 3500 : 4000;
+  const bx0 = xOf(lo), bx1 = xOf(hi);
+  const grad = g.createLinearGradient(bx0, 0, bx1, 0);
+  grad.addColorStop(0, cls ? 'rgba(94,234,212,0.10)' : 'rgba(251,113,133,0.13)');
+  grad.addColorStop(1, cls ? 'rgba(94,234,212,0.22)' : 'rgba(251,113,133,0.25)');
+  g.fillStyle = grad;
+  g.fillRect(bx0, padT, bx1 - bx0, IH);
+  g.strokeStyle = cls ? 'rgba(94,234,212,0.45)' : 'rgba(251,113,133,0.5)';
+  g.setLineDash([3, 3]);
+  g.beginPath(); g.moveTo(bx0, padT); g.lineTo(bx0, padT + IH); g.moveTo(bx1, padT); g.lineTo(bx1, padT + IH); g.stroke();
+  g.setLineDash([]);
+  /* 격자 */
+  g.font = '8px "JetBrains Mono", monospace';
+  g.textAlign = 'center';
+  for (const f of [100, 250, 500, 1000, 2000, 3000, 4000]) {
+    const x = xOf(f);
+    g.strokeStyle = 'rgba(255,255,255,0.06)';
+    g.beginPath(); g.moveTo(x, padT); g.lineTo(x, padT + IH); g.stroke();
+    g.fillStyle = 'rgba(190,225,235,0.4)';
+    g.fillText(f >= 1000 ? f / 1000 + 'k' : String(f), x, h - 4);
+  }
+  g.textAlign = 'left';
+  g.fillStyle = 'rgba(190,225,235,0.42)';
+  g.fillText(topDb + 'dB', 1, padT + 4);
+  g.fillText(botDb + 'dB', 1, padT + IH);
+  /* 내 스펙트럼 (픽셀마다 구간 최대값) */
+  if (sp && bz) {
+    g.beginPath();
+    let first = true;
+    for (let x = 0; x <= IW; x++) {
+      const f = fMin * Math.pow(fMax / fMin, x / IW);
+      const b0 = Math.max(1, Math.floor(f / bz)), b1 = Math.min(sp.length - 1, Math.ceil(f * Math.pow(fMax / fMin, 1 / IW) / bz) + 1);
+      let mx = -140;
+      for (let b = b0; b <= b1; b++) mx = Math.max(mx, sp[b]);
+      const y = yOf(mx);
+      if (first) { g.moveTo(padL + x, y); first = false; } else g.lineTo(padL + x, y);
+    }
+    g.lineTo(padL + IW, padT + IH);
+    g.lineTo(padL, padT + IH);
+    g.closePath();
+    const fill = g.createLinearGradient(0, padT, 0, padT + IH);
+    fill.addColorStop(0, 'rgba(79,209,197,0.38)');
+    fill.addColorStop(1, 'rgba(79,209,197,0.03)');
+    g.fillStyle = fill;
+    g.fill();
+    g.beginPath();
+    first = true;
+    for (let x = 0; x <= IW; x++) {
+      const f = fMin * Math.pow(fMax / fMin, x / IW);
+      const b0 = Math.max(1, Math.floor(f / bz)), b1 = Math.min(sp.length - 1, Math.ceil(f * 1.02 / bz) + 1);
+      let mx = -140;
+      for (let b = b0; b <= b1; b++) mx = Math.max(mx, sp[b]);
+      const y = yOf(mx);
+      if (first) { g.moveTo(padL + x, y); first = false; } else g.lineTo(padL + x, y);
+    }
+    g.strokeStyle = 'rgba(153,246,228,0.95)';
+    g.lineWidth = 1.3;
+    g.stroke();
+  } else {
+    g.fillStyle = 'rgba(180,220,230,0.45)';
+    g.font = '10px Pretendard, system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.fillText('실시간 마이크를 켜면 스펙트럼이 그려집니다', padL + IW / 2, padT + IH / 2);
+  }
+  /* F1 기준선 */
+  const sm = L.smooth;
+  if (sm && sm.f1 > fMin && sm.f1 < fMax) {
+    const x = xOf(sm.f1);
+    g.strokeStyle = 'rgba(255,209,102,0.75)';
+    g.setLineDash([2, 3]);
+    g.beginPath(); g.moveTo(x, padT); g.lineTo(x, padT + IH); g.stroke();
+    g.setLineDash([]);
+    g.fillStyle = 'rgba(255,209,102,0.9)';
+    g.textAlign = 'center';
+    g.fillText('F1', x, padT - 4);
+  }
+  g.textAlign = 'left';
+  g.fillStyle = cls ? 'rgba(94,234,212,0.85)' : 'rgba(251,113,133,0.9)';
+  g.font = '600 8.5px Pretendard, system-ui, sans-serif';
+  g.fillText(cls ? '목표: 가수 포먼트 2.5–3.5k' : '목표: 트웽 3–4k', Math.min(bx0, w - 130) + 4, padT + 10);
+}
+
+/* ---- 그래프: 음정별 빠사지오 지도 ---- */
+function drawPassaggioMap() {
+  const cv = $('pmapCanvas');
+  if (!cv) return;
+  const { w, h } = fitCanvas(cv);
+  const g = cv.getContext('2d');
+  const L = S.live;
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(6,17,26,0.94)';
+  g.fillRect(0, 0, w, h);
+  const padL = 18, padR = 8, padT = 18, padB = 22;
+  const IW = w - padL - padR, IH = h - padT - padB;
+  const loM = 43, hiM = 84;   /* G2 – C6 */
+  const xOf = (m) => padL + ((m - loM) / (hiM - loM)) * IW;
+  const v = voiceType();
+  const z1 = [freqToMidi(v.primo[0]), freqToMidi(v.primo[1])];
+  const z2 = [freqToMidi(v.sec[0]), freqToMidi(v.sec[1])];
+  for (const z of [z1, z2]) {
+    g.fillStyle = 'rgba(94,234,212,0.10)';
+    g.fillRect(xOf(z[0]), padT, Math.max(2, xOf(z[1]) - xOf(z[0])), IH);
+  }
+  g.font = '8px "JetBrains Mono", monospace';
+  g.textAlign = 'center';
+  for (let m = 48; m <= 84; m += 12) {
+    const x = xOf(m);
+    g.strokeStyle = 'rgba(255,255,255,0.07)';
+    g.beginPath(); g.moveTo(x, padT); g.lineTo(x, padT + IH); g.stroke();
+    g.fillStyle = 'rgba(190,225,235,0.45)';
+    g.fillText(noteLabel(midiToFreq(m)), x, h - 6);
+  }
+  g.textAlign = 'left';
+  g.fillStyle = 'rgba(190,225,235,0.5)';
+  g.fillText('CQ', 2, padT + 4);
+  const cqH = IH - 8;
+  const map = L.noteMap || {};
+  const pts = [];
+  for (const key in map) {
+    const m = +key, d = map[key];
+    if (!d || d.n < 2) continue;
+    const x = xOf(m);
+    const hgt = (d.cq / 100) * cqH;
+    const col = d.cq < 42 ? 'rgba(96,165,250,0.75)' : d.cq > 70 ? 'rgba(251,113,133,0.8)' : 'rgba(94,234,212,0.8)';
+    g.fillStyle = col;
+    g.fillRect(x - 1.5, padT + cqH - hgt, 3, hgt);
+    g.fillStyle = 'rgba(251,191,36,0.85)';
+    g.beginPath(); g.arc(x, padT + cqH - (d.nasal / 100) * cqH, 1.8, 0, TAU); g.fill();
+    /* CT(teal) / TA(rose) 비율 */
+    const ctw = 4 * clamp(d.ct / 100, 0, 1);
+    g.fillStyle = 'rgba(94,234,212,0.85)';
+    g.fillRect(x - 2, padT + IH - 5, ctw, 3);
+    g.fillStyle = 'rgba(251,113,133,0.85)';
+    g.fillRect(x - 2 + ctw, padT + IH - 5, 4 - ctw, 3);
+    pts.push({ m, cq: d.cq, x });
+  }
+  pts.sort((a, b) => a.m - b.m);
+  if (pts.length > 1) {
+    g.beginPath();
+    pts.forEach((p, i) => { const y = padT + cqH - (p.cq / 100) * cqH; i ? g.lineTo(p.x, y) : g.moveTo(p.x, y); });
+    g.strokeStyle = 'rgba(255,255,255,0.55)';
+    g.lineWidth = 1.2;
+    g.stroke();
+  }
+  /* 전환 후보: 이웃 반음 CQ 차 10%p 이상 */
+  let noteTxt = '충분히 부르면 음정별 지도가 채워집니다';
+  const trans = [];
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i].m - pts[i - 1].m <= 2 && Math.abs(pts[i].cq - pts[i - 1].cq) >= 10) {
+      const xm = (pts[i].x + pts[i - 1].x) / 2;
+      g.strokeStyle = 'rgba(251,191,36,0.8)';
+      g.setLineDash([2, 2]);
+      g.beginPath(); g.moveTo(xm, padT); g.lineTo(xm, padT + IH); g.stroke();
+      g.setLineDash([]);
+      trans.push(noteLabel(midiToFreq(Math.round((pts[i].m + pts[i - 1].m) / 2))));
+    }
+  }
+  if (trans.length) noteTxt = '전환 후보: ' + trans.slice(0, 3).join(' · ');
+  else if (pts.length) noteTxt = '기록 ' + pts.length + '음 · 아직 뚜렷한 전환점 없음';
+  txt('pmapNote', noteTxt);
+}
+
+/* ---- 성대 단면: 업피치(CT) / 다운피치(TA) ---- */
+function drawFoldSide(g, W, H, st) {
+  const ct = clamp((st.ct == null ? 40 : st.ct) / 100, 0, 1);
+  const ta = 1 - ct;
+  const contact = clamp((st.contact == null ? 50 : st.contact) / 100, 0, 1);
+  const ph = st.phase || 0;
+  const open = clamp(st.open == null ? 0.4 : st.open, 0, 1);
+  g.clearRect(0, 0, W, H);
+  const bg = g.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#0b2431');
+  bg.addColorStop(1, '#05111a');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, W, H);
+  const cy = H * 0.56;
+  const x0 = W * (0.13 + 0.05 * (1 - ct));
+  const x1 = W * (0.87 - 0.05 * (1 - ct));
+  const len = x1 - x0;
+  const thick = H * (0.12 + 0.24 * ta);
+  const lift = H * 0.04 * Math.sin(TAU * ph);
+  /* 점막파: CT는 얇고 빠르게, TA는 두껍고 크게 */
+  const wave = (H * 0.02 + H * 0.045 * ta) * Math.sin(TAU * ph * 1.4);
+  /* 앞(갑상연골) · 뒤(피열연골) 벽 */
+  g.fillStyle = 'rgba(146,200,218,0.16)';
+  g.beginPath(); g.ellipse(x0 - 5, cy, 6, H * 0.34, 0, 0, TAU); g.fill();
+  g.fillStyle = 'rgba(231,159,178,0.28)';
+  g.beginPath(); g.ellipse(x1 + 4, cy, 5, H * 0.16, 0, 0, TAU); g.fill();
+  g.strokeStyle = 'rgba(150,200,215,0.28)';
+  g.lineWidth = 1;
+  g.beginPath(); g.moveTo(x0, cy + thick * 0.9 + 6); g.lineTo(x1, cy + thick * 0.9 + 6); g.stroke();
+  /* 성대 몸통 */
+  g.beginPath();
+  g.moveTo(x0, cy);
+  g.bezierCurveTo(x0 + len * 0.25, cy - thick - wave, x0 + len * 0.75, cy - thick - wave, x1, cy);
+  g.bezierCurveTo(x1, cy + thick * 0.55, x0 + len * 0.7, cy + thick * 0.55, x0, cy);
+  g.closePath();
+  const fg = g.createLinearGradient(0, cy - thick, 0, cy + thick);
+  fg.addColorStop(0, '#ffd3df');
+  fg.addColorStop(0.45, '#cf5c7d');
+  fg.addColorStop(1, '#7d2440');
+  g.fillStyle = fg;
+  g.fill();
+  g.strokeStyle = 'rgba(255,214,226,0.55)';
+  g.stroke();
+  /* 접촉면 (닫힘 면적) */
+  const cw = len * (0.18 + 0.4 * contact);
+  g.fillStyle = 'rgba(255,236,242,' + (0.10 + 0.22 * contact) + ')';
+  g.fillRect(W / 2 - cw / 2, cy - 2 - thick * 0.1, cw, 4 + thick * 0.2);
+  g.strokeStyle = 'rgba(255,236,242,' + (0.3 + 0.4 * contact) + ')';
+  g.beginPath(); g.moveTo(W / 2 - cw / 2, cy); g.lineTo(W / 2 + cw / 2, cy); g.stroke();
+  /* CT 신전 화살표 */
+  const ay = H * 0.14;
+  g.strokeStyle = 'rgba(94,234,212,' + (0.35 + 0.55 * ct) + ')';
+  g.lineWidth = 1.4;
+  g.beginPath(); g.moveTo(x0, ay); g.lineTo(x1, ay); g.stroke();
+  for (const [x, s] of [[x0, 1], [x1, -1]]) {
+    g.beginPath(); g.moveTo(x, ay); g.lineTo(x + s * 4, ay - 3); g.lineTo(x + s * 4, ay + 3); g.closePath();
+    g.fillStyle = g.strokeStyle;
+    g.fill();
+  }
+  g.fillStyle = 'rgba(94,234,212,0.9)';
+  g.font = '600 8px Pretendard, system-ui, sans-serif';
+  g.textAlign = 'center';
+  g.fillText('CT 신전 · 길이 ' + Math.round(ct * 100) + '%', W / 2, ay - 5);
+  /* TA 두께 화살표 */
+  const tx = W * 0.93;
+  g.strokeStyle = 'rgba(251,113,133,' + (0.3 + 0.5 * ta) + ')';
+  g.beginPath(); g.moveTo(tx, cy - thick - 2); g.lineTo(tx, cy + thick * 0.5 + 2); g.stroke();
+  for (const [y, s] of [[cy - thick - 2, 1], [cy + thick * 0.5 + 2, -1]]) {
+    g.beginPath(); g.moveTo(tx, y); g.lineTo(tx - 3, y + s * 4); g.lineTo(tx + 3, y + s * 4); g.closePath();
+    g.fillStyle = g.strokeStyle;
+    g.fill();
+  }
+  g.fillStyle = 'rgba(251,113,133,0.9)';
+  g.textAlign = 'right';
+  g.fillText('TA 두께 ' + Math.round(ta * 100) + '%', W - 4, cy + thick * 0.5 + 13);
+  g.textAlign = 'left';
+  g.fillStyle = 'rgba(190,225,235,0.55)';
+  g.fillText('접촉 면적 ' + Math.round(contact * 100) + '%', 4, H - 4);
+  g.fillStyle = 'rgba(190,225,235,0.4)';
+  g.textAlign = 'left';
+  g.fillText('전(앞) → 후(뒤)', 4, 10);}
+
 /* ---------------- HUD ---------------- */
 let hudTimer = 0;
 function updateHud() {
@@ -4605,13 +6021,25 @@ function loopFrame(now) {
   /* glottis */
   const gcv = $('glottisCanvas');
   const gsz = fitCanvas(gcv);
+  const v5now = S.live.v5s;
   drawGlottis(gcv.getContext('2d'), gsz.w, gsz.h, {
     phase: S.gPhase, t: S.animT, reg: regKey, level, f0: f0vis,
     stretch: ev.stretch == null ? 0.3 : ev.stretch, add: ev.add.add,
+    ct: v5now ? v5now.ct : null, ta: v5now ? v5now.ta : null, contact: v5now ? v5now.contact : null,
   });
   const oq = clamp(reg.oq * (1.14 - 0.32 * ev.add.add), 0.3, 0.97);
   const p = S.gPhase % 1;
   const open01 = p < oq ? 0.5 * (1 - Math.cos((Math.PI * p) / oq)) : 0.5 * (1 + Math.cos((Math.PI * (p - oq)) / (1 - oq)));
+
+  /* v5 성대 단면(CT/TA) */
+  const fscv = $('foldSideCanvas');
+  if (fscv) {
+    const fsz = fitCanvas(fscv);
+    drawFoldSide(fscv.getContext('2d'), fsz.w, fsz.h, {
+      ct: v5now ? v5now.ct : 35, ta: v5now ? v5now.ta : 65,
+      contact: v5now ? v5now.contact : 45, phase: S.gPhase, open: open01,
+    });
+  }
 
   /* sagittal */
   const scv = $('sagittalCanvas');
@@ -4634,6 +6062,7 @@ function loopFrame(now) {
     updateVoicePanels(ev);
     updateLiveAlert(now);
     updateStudio(ev);
+    updateV5(ev);
     pnTick(now);
     updateLiveLock();
     if (isLabOpen()) drawTrainer();
@@ -4733,6 +6162,20 @@ function regChipText(key) {
 }
 
 function attachEvents() {
+  const rxList = $('rxList');
+  if (rxList) {
+    rxList.addEventListener('click', (e) => {
+      const b = e.target && e.target.closest ? e.target.closest('[data-rx]') : null;
+      if (b) v5DrillStart(b.dataset.rx);
+    });
+  }
+  const dsBtn = $('drillStop');
+  if (dsBtn) dsBtn.addEventListener('click', v5DrillStop);
+  const rxOpen = $('rxOpen');
+  if (rxOpen) rxOpen.addEventListener('click', () => {
+    const d = $('foldRx');
+    if (d) { d.open = true; try { d.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { d.scrollIntoView(); } }
+  });
   $('pitchSlider').addEventListener('input', (e) => {
     S.sim.midi = parseInt(e.target.value, 10);
     const f0 = midiToFreq(S.sim.midi);
@@ -5621,6 +7064,7 @@ const FM = (() => {
     if (iod < 0.030 || iod > 0.40) issues.push('size');        /* 너무 멀거나(3%) 너무 가까움(40%) */
     if (Math.abs(yaw) > 28) issues.push('yaw');                /* 좌우 회전 큼 */
     if (Math.abs(roll) > 20) issues.push('roll');              /* 갸우뚱 큼 */
+    if (Math.abs(pitch) > 28) issues.push('pitch');            /* 고개 상하 큼 */
     if (mouthWn < 0.30 || mouthWn > 0.95) issues.push('mouthw');
     if (mouthRatio < 0 || mouthRatio > 1.9) issues.push('mouth');
     if (faceLen / iod < 1.40 || faceLen / iod > 2.80) issues.push('face');
@@ -5743,6 +7187,8 @@ const CAM = {
   drawAt: 0, cvSize: null, cvDirty: true, ro: null,
   sm: null, raw: null, lastLm: null, smAt: 0,
   faceAt: 0, lostAt: 0, frames: 0, bad: 0,
+  /* v5 — 이상치 프레임 제거·자세 적응 스무딩 */
+  hist5: [], outliers: 0, workerPose: null,
   fps: 0, fpsN: 0, fpsT: 0,
   neutral: [], ref: null, refKind: 'none',
   baseline: null, base: null,
@@ -6002,7 +7448,7 @@ function camWorkerFrame(v, now) {
       createImageBitmap(v).then((b) => {
         if (!CAM.worker || !CAM.workerOk) { try { b.close(); } catch (e) { /* ignore */ } CAM.wbusy = false; return; }
         CAM.wSent++;
-        try { CAM.worker.postMessage({ type: 'frame', bitmap: b, ts: Math.round(performance.now()) }, [b]); }
+        try { CAM.worker.postMessage({ type: 'frame', bitmap: b, ts: Math.round(performance.now()), w: v.videoWidth || 0, h: v.videoHeight || 0 }, [b]); }
         catch (e) { CAM.wbusy = false; try { b.close(); } catch (err) { /* ignore */ } CAM.wFail++; }
       }).catch(() => { CAM.wbusy = false; CAM.wFail++; });
       camLoopNext(90);
@@ -6015,7 +7461,7 @@ function camWorkerFrame(v, now) {
   CAM.wAt = now;
   CAM.wSent++;
   try {
-    CAM.worker.postMessage({ type: 'frame', bitmap: bmp, ts: Math.round(now) }, [bmp]);
+    CAM.worker.postMessage({ type: 'frame', bitmap: bmp, ts: Math.round(now), w: v.videoWidth || 0, h: v.videoHeight || 0 }, [bmp]);
   } catch (e) {
     CAM.wbusy = false;
     CAM.wFail++;
@@ -6040,6 +7486,7 @@ function camWorkerResult(d) {
     return;
   }
   CAM.wMiss = 0;
+  if (d.pose) CAM.workerPose = d.pose;
   const lm = new Array(d.n);
   for (let i = 0; i < d.n; i++) lm[i] = { x: d.lm[i * 3], y: d.lm[i * 3 + 1], z: d.lm[i * 3 + 2] };
   camDetectApply(lm, now);
@@ -6376,9 +7823,26 @@ function camDetectApply(lms, now, vw0, vh0) {
     CAM.lastLm = lms;   /* 오버레이는 그리되 값은 갱신하지 않는다 */
     return;
   }
-  /* 스무딩: 프레임 간격에 맞춘 EMA (τ=0.19s) */
+  /* v5 이상치 프레임: 직전 5프레임 중앙값에서 크게 벗어난 한 장은 버린다.
+     (고개를 살짝 움직이거나 랜드마크가 잠깐 튀어도 입 벌림·광대 값이 흔들리지 않게) */
+  if (CAM.hist5.length >= 5) {
+    const medR = FM.median(CAM.hist5.map((s) => s.mouthRatio));
+    const medL = FM.median(CAM.hist5.map((s) => s.lift));
+    const medM = FM.median(CAM.hist5.map((s) => s.mouthWn));
+    if (Math.abs(m.mouthRatio - medR) > Math.max(0.10, medR * 0.30) ||
+        Math.abs(m.lift - medL) > 0.13 ||
+        Math.abs(m.mouthWn - medM) > 0.14) {
+      CAM.outliers++;
+      CAM.lastLm = lms;
+      return;
+    }
+  }
+  /* 스무딩: 자세가 움직이는 동안은 τ를 늘려 더 부드럽게, 멈춰 있으면 즉각 반응 */
   const dt = CAM.smAt ? Math.min(0.4, (now - CAM.smAt) / 1000) : 0.066;
-  const a = FM.alpha(dt, 0.19);
+  const motion = CAM.sm
+    ? Math.abs(m.pitch - CAM.sm.pitch) + Math.abs(m.yaw - CAM.sm.yaw) + Math.abs(m.roll - CAM.sm.roll)
+    : 0;
+  const a = FM.alpha(dt, motion > 3.5 ? 0.34 : 0.19);
   if (CAM.lastOkAt) {
     const gap = now - CAM.lastOkAt;
     if (gap > 0 && gap < 6000) CAM.dt = CAM.dt ? CAM.dt * 0.75 + gap * 0.25 : gap;
@@ -6389,6 +7853,8 @@ function camDetectApply(lms, now, vw0, vh0) {
   CAM.smAt = now;
   CAM.faceAt = now;
   CAM.lastLm = lms;
+  CAM.hist5.push({ ...CAM.sm });
+  if (CAM.hist5.length > 7) CAM.hist5.shift();
   camAfterMetrics(now);
 }
 
@@ -6936,6 +8402,14 @@ function updateStudio(ev) {
     if (ccM) { ccM.innerHTML = '입 <b>' + (m && faceOk ? m.mouthRatio.toFixed(2) : '—') + '</b>'; ccM.classList.toggle('warn', CAM.flag.mouth); ccM.classList.toggle('good', !!m && faceOk && !CAM.flag.mouth); }
     if (ccC) { ccC.innerHTML = '광대 <b>' + (d ? signPct(-d.liftPct) : '—') + '</b>'; ccC.classList.toggle('warn', CAM.flag.cheek); ccC.classList.toggle('good', !!d && !CAM.flag.cheek); }
     if (ccP) { ccP.innerHTML = '고개 <b>' + (d ? (d.pitchDelta >= 0 ? '+' : '') + d.pitchDelta.toFixed(0) + '°' : '—') + '</b>'; ccP.classList.toggle('warn', CAM.flag.pitch); ccP.classList.toggle('good', !!d && !CAM.flag.pitch); }
+    const ccQ = $('ccPose');
+    if (ccQ) {
+      const pose = m && faceOk ? Math.max(Math.abs(m.yaw || 0), Math.abs(m.roll || 0), Math.abs(m.pitch || 0)) : null;
+      ccQ.innerHTML = '자세 <b>' + (pose == null ? '—' : Math.round(pose) + '°') + '</b>';
+      ccQ.title = '롤·요·피치를 역회전해 머리 좌표계에서 잰 값 · 클수록 보정이 많이 들어갑니다';
+      ccQ.classList.toggle('good', pose != null && pose < 12);
+      ccQ.classList.toggle('warn', pose != null && pose >= 20);
+    }
   }
 
   /* 기준 배지 */
@@ -6966,7 +8440,7 @@ function updateStudio(ev) {
 }
 
 /* ---------- 5. 버전 · 업데이트 ---------- */
-const VER = { web: '4.3.1', apk: '', latest: null, busy: false };
+const VER = { web: '5.0.0', apk: '', latest: null, busy: false };
 
 function verParts(v) {
   return String(v || '0').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
@@ -8514,6 +9988,7 @@ async function boot() {
   renderAB();
   renderWarmLog();
   attachEvents();
+  v5FoldBoot();
   syncTransport();
   setAlertOn(AL.on);
   armAudioUnlock();
@@ -8589,6 +10064,45 @@ async function boot() {
     showSummary: () => { maybeSessionSummary(); return $('sumModal') ? !$('sumModal').hidden : false; },
     vow5: () => ({ on: VOW5.on, buckets: VOW5.buckets ? Object.keys(VOW5.buckets).map((k) => k + ':' + VOW5.buckets[k].length) : [], score: $('v5Score') ? $('v5Score').textContent : '', msg: $('v5Msg') ? $('v5Msg').textContent : '' }),
     sovt: () => ({ phase: SOVT.phase, step: $('sovtStep') ? $('sovtStep').textContent : '', delta: $('sovtDelta') ? $('sovtDelta').textContent : '', a1: SOVT.a1, a2: SOVT.a2 }),
+    v5: () => {
+      const L = S.live;
+      const s = L.v5s;
+      const rec = L.frames.filter((f) => f.t > L.now - 2.6);
+      const fresh = v5Fresh();
+      const ui = { depth: fresh ? v5Depth(rec, camStillScore()) : null };
+      ui.vib = L.summary && L.summary.vib ? L.summary.vib : null;
+      ui.focus = fresh ? v5Focus(rec, L.frames.length ? L.frames[L.frames.length - 1].f0 : 0, s) : null;
+      ui.split = s ? v5StyleSplit(s, ui.vib) : null;
+      ui.leak = fresh ? v5Leak(rec, s, S.ev && S.ev.tension ? S.ev.tension.score : null, S.ev ? S.ev.ring : null, ui.depth ? ui.depth.score : null) : null;
+      const out = {
+        ready: !!(s && fresh), values: s || null, raw: L.v5raw || null, depth: ui.depth, focus: ui.focus, split: ui.split, leak: ui.leak,
+        flows: L.flows, onset: L.onsetHist.slice(-3), prep: L.prepHist.slice(-3), legato: L.legatoHist.slice(-3),
+        recovery: L.recHist.slice(-3), vib: ui.vib, map: L.noteMap,
+        drill: { on: DRILL.on, done: DRILL.done, key: DRILL.key, count: DRILL.count, msg: DRILL.msg },
+        rx: (DRILL.lastItems || []).map((x) => ({ key: x.key, title: x.title, goal: x.goal ? x.goal.label : null })),
+        specShare: v5SpecShare(styleMode() === 'classical' ? 2500 : 3000, styleMode() === 'classical' ? 3500 : 4000),
+      };
+      return JSON.parse(JSON.stringify(out));
+    },
+    v5texts: () => {
+      const g = (id) => ($(id) ? $(id).textContent : '');
+      return {
+        cq: g('v5Cq'), cqSub: g('v5CqSub'), nasal: g('v5Nasal'), nasalSub: g('v5NasalSub'),
+        focus: g('v5Focus'), focusSub: g('v5FocusSub'),
+        palatalL: g('v5PalatalL'), palatalR: g('v5PalatalR'), classic: g('v5ClassicL'), vocal: g('v5StyleR'),
+        leak: g('v5LeakBadge'), leakMsg: g('v5LeakMsg'), depth: g('v5Depth'), depthSub: g('v5DepthSub'),
+        vib: g('v5VibRate') + ' ' + g('v5VibDepth') + ' ' + g('v5VibReg'), vibStatus: g('v5VibStatus'),
+        onset: g('v5OnsetBadge'), prep: g('v5PrepBadge'), legato: g('v5Legato'), recovery: g('v5Recovery'),
+        foldCt: g('foldCt'), foldTa: g('foldTa'), foldContact: g('foldContact'),
+        specShare: g('specShare'), pmap: g('pmapNote'), drift: g('driftNow') + ' ' + g('driftTrend'),
+        drillCount: g('drillCount'), drillMsg: g('drillMsg'),
+        rx: $('rxList') ? $('rxList').textContent.replace(/\s+/g, ' ').slice(0, 260) : '',
+      };
+    },
+    v5drill: (k) => { v5DrillStart(k); return { on: DRILL.on, key: DRILL.key }; },
+    v5scan: () => { v5ScanFlows(); return JSON.parse(JSON.stringify({ flows: S.live.flows, legato: S.live.legatoHist.slice(-4), rec: S.live.recHist.slice(-4), prep: S.live.prepHist.slice(-4), onset: S.live.onsetHist.slice(-4) })); },
+    v5dbg: (n) => S.live.frames.slice(-(n || 60)).map((f) => ({ t: +f.t.toFixed(2), f0: Math.round(f.f0), vk: f.vkey, vc: f.vconf == null ? null : +f.vconf.toFixed(2), f1: Math.round(f.f1), f2: Math.round(f.f2), cq: f.cq == null ? null : Math.round(f.cq), nas: f.nasal == null ? null : Math.round(f.nasal), pal: f.palatal == null ? null : Math.round(f.palatal), lv: +(f.level || 0).toFixed(3), v: !!f.voiced })),
+    v5stop: () => { v5DrillStop(); return true; },
     ...studioHooks(),
     fit: (f1f2) => fitVowelEnvelope,
     loadWavBase64: async (b64, name) => {

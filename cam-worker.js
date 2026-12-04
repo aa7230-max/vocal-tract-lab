@@ -1,4 +1,4 @@
-/* 얼굴 인식 전용 Web Worker (v4.3.2)
+/* 얼굴 인식 전용 Web Worker (v5.0.0)
    ────────────────────────────────────────────────────────────────
    MediaPipe FaceLandmarker(WebAssembly + WASM SIMD / WebGL delegate)를
    메인 스레드 밖에서 초기화·추론한다. 메인 스레드는 영상 한 장을
@@ -116,13 +116,27 @@ async function frame(m) {
     send({ type: 'result', ts: m.ts, n: 0, took: Math.round((self.performance || Date).now() - t0) });
     return;
   }
+  /* v5 — 자세(롤·요·피치) 힌트. 앱은 이 값으로 프레임을 일찍 거르고
+     머리가 움직이는 동안 스무딩을 더 세게 한다. */
+  let pose = null;
+  const EA = lms[33], EB = lms[263], EF = lms[10], EC = lms[152];
+  if (EA && EB && EF && EC) {
+    const ar = (m.w > 0 && m.h > 0) ? m.h / m.w : 1;
+    const dx = EB.x - EA.x, dy = (EB.y - EA.y) * ar, dz = EB.z - EA.z;
+    const roll = Math.atan2(dy, dx) * 180 / Math.PI;
+    const yaw = Math.atan2(dz, dx) * 180 / Math.PI;
+    const pitch = Math.atan2(EF.z - EC.z, (EC.y - EF.y) * ar) * 180 / Math.PI;
+    if (isFinite(roll) && isFinite(yaw) && isFinite(pitch)) {
+      pose = { roll: +roll.toFixed(1), yaw: +yaw.toFixed(1), pitch: +pitch.toFixed(1) };
+    }
+  }
   const out = new Float32Array(lms.length * 3);
   for (let i = 0; i < lms.length; i++) {
     out[i * 3] = lms[i].x;
     out[i * 3 + 1] = lms[i].y;
     out[i * 3 + 2] = lms[i].z || 0;
   }
-  send({ type: 'result', ts: m.ts, n: lms.length, took: Math.round((self.performance || Date).now() - t0), delegate, lm: out }, [out.buffer]);
+  send({ type: 'result', ts: m.ts, n: lms.length, took: Math.round((self.performance || Date).now() - t0), delegate, pose, lm: out }, [out.buffer]);
 }
 
 self.onmessage = (ev) => {

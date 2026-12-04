@@ -28,7 +28,7 @@
     </div>
 
     <div class="bar-meta" id="barMeta">
-      <span class="ver-badge" id="verWeb" title="지금 열려 있는 웹 버전">웹 v4.3.1</span>
+      <span class="ver-badge" id="verWeb" title="지금 열려 있는 웹 버전">웹 v5.0.0</span>
       <span class="ver-badge apk" id="verApk" title="지금 실행 중인 앱(APK) 버전" hidden>앱 —</span>
       <button class="upd-btn" id="btnUpdate" type="button" aria-label="업데이트 확인">🔄 <span>업데이트 확인</span></button>
       <span class="upd-toast" id="updToast" role="status" aria-live="polite"></span>
@@ -142,6 +142,7 @@
               <span class="cc" id="ccMouth">입 <b>—</b></span>
               <span class="cc" id="ccCheek">광대 <b>—</b></span>
               <span class="cc" id="ccPitch">고개 <b>—</b></span>
+              <span class="cc" id="ccPose">자세 <b>—</b></span>
             </div>
           </div>
 
@@ -284,54 +285,53 @@
     </section>
 
 
-        <!-- ============ key numbers ============ -->
-        <section class="card metrics-card" id="metricsCard" aria-label="얼굴·발성 핵심 수치">
+        <!-- ============ v5 core: four numbers + one-line prescription ============ -->
+        <section class="card core-v5" id="coreV5" aria-label="지금 핵심 지표">
           <header class="card-head">
             <div>
-              <h2>지금 수치</h2>
-              <p>내 기준점 대비 변화</p>
+              <h2>지금 핵심</h2>
+              <p>연습 중 눈에 두는 네 가지 · 음향 추정</p>
             </div>
-            <div class="badge-col">
-              <span class="badge ghost" id="mxBaseBadge">기준점 없음</span>
-            </div>
+            <span class="badge ghost est" title="단일 마이크 스펙트럼에서 계산한 음향 추정치입니다">음향 추정</span>
           </header>
-
-          <div class="mx-now" id="mxNow">
-            <span class="mx-note" id="mxNote">—</span>
-            <span class="mx-cents" id="mxCents"></span>
-            <span class="mx-sep" aria-hidden="true">·</span><span id="mxReg">—</span>
-            <span class="mx-sep" aria-hidden="true">·</span><span id="mxVowel">—</span>
-            <span class="mx-sep" aria-hidden="true">·</span><span id="mxDb">—</span>
-          </div>
-
-          <div class="mx-gauges">
-            <div class="mx-gauge" id="mxMouthG">
-              <div class="mg-top"><span>입 세로/가로</span><b id="mxMouth">—</b></div>
-              <div class="mg-track"><i id="mxMouthBar" class="mg-fill"></i><em class="mg-mark" id="mxMouthMark"></em></div>
-              <div class="mg-sub" id="mxMouthSub">카메라를 켜면 표시</div>
+          <div class="core-grid">
+            <div class="core-tile" title="H1−H2·스펙트럼 기울기로 추정한 성대 접촉률. EGG 실측이 아닙니다.">
+              <span>접촉률 CQ</span><b id="coreCq">—</b>
+              <div class="mg-track"><i id="coreCqBar" class="mg-fill"></i></div>
+              <em id="coreCqSub">균형 45–65</em>
             </div>
-            <div class="mx-gauge" id="mxCheekG">
-              <div class="mg-top"><span>광대</span><b id="mxCheek">—</b></div>
-              <div class="mg-track mid"><i id="mxCheekBar" class="mg-fill"></i><em class="mg-zero" aria-hidden="true"></em></div>
-              <div class="mg-sub" id="mxCheekSub">기준점 대비</div>
+            <div class="core-tile" title="250–450Hz 비강 공명과 800–1200Hz 반공명 딥으로 추정한 비음 비율.">
+              <span>비음</span><b id="coreNasal">—</b>
+              <div class="mg-track"><i id="coreNasalBar" class="mg-fill"></i></div>
+              <em id="coreNasalSub">구강 위주 &lt;30</em>
             </div>
-            <div class="mx-gauge" id="mxPitchG">
-              <div class="mg-top"><span>고개·턱</span><b id="mxPitch">—</b></div>
-              <div class="mg-track mid"><i id="mxPitchBar" class="mg-fill"></i><em class="mg-zero" aria-hidden="true"></em></div>
-              <div class="mg-sub" id="mxPitchSub">기준점 대비</div>
+            <div class="core-tile" title="음량·음정 안정, 저역 충실도, 카메라 자세를 합친 호흡 깊이 추정.">
+              <span>호흡 깊이</span><b id="coreDepth">—</b>
+              <div class="mg-track"><i id="coreDepthBar" class="mg-fill"></i></div>
+              <em id="coreDepthSub">깊은 지지 ≥60</em>
+            </div>
+            <div class="core-tile" title="2–4kHz 에너지 밀도와 F1/F2 안정성으로 본 고음 초점.">
+              <span>고음 초점</span><b id="coreFocus">—</b>
+              <div class="mg-track"><i id="coreFocusBar" class="mg-fill"></i></div>
+              <em id="coreFocusSub">앞쪽 초점 ≥58</em>
             </div>
           </div>
-
-          <div class="mx-rows">
-            <div class="mx-mini"><span>목·혀 텐션</span><b id="mxTension">—</b>
-              <div class="mg-track"><i id="mxTensionBar" class="mg-fill hot"></i></div>
-            </div>
-            <div class="mx-mini"><span>호흡 지지</span><b id="mxSupport">—</b>
-              <div class="mg-track"><i id="mxSupportBar" class="mg-fill"></i></div>
+          <div class="core-fold">
+            <div class="core-fold-head"><span>성대 단면 · 업피치 / 다운피치</span><em id="coreFoldHint">CT 신전 ↔ TA 두께</em></div>
+            <div class="fold-side">
+              <canvas id="foldSideCanvas" aria-label="성대 단면 · 업피치(CT)/다운피치(TA) 접촉"></canvas>
+              <div class="fold-read">
+                <span>업피치(CT)<b id="foldCt">—</b></span>
+                <span>다운피치(TA)<b id="foldTa">—</b></span>
+                <span>접촉 면적<b id="foldContact">—</b></span>
+              </div>
             </div>
           </div>
-
-          <p class="mx-msg" id="mxMsg">카메라를 켜면 입 모양·광대·고개를 내 기준점과 비교해 드립니다.</p>
+          <div class="core-rx">
+            <span class="cr-tag">한 줄 처방</span>
+            <p id="v5RxLine">실시간 마이크를 켜면 지금 약점에 맞춘 한 줄 처방이 나옵니다.</p>
+            <button class="mini-btn cr-open" id="rxOpen" type="button">처방 열기</button>
+          </div>
         </section>
 
         <!-- ============ anatomy model ============ -->
@@ -411,9 +411,236 @@
           </div>
         </section>
 
+        <!-- ============ key numbers ============ -->
+        <section class="card metrics-card" id="metricsCard" aria-label="얼굴·발성 핵심 수치">
+          <header class="card-head">
+            <div>
+              <h2>지금 수치</h2>
+              <p>내 기준점 대비 변화</p>
+            </div>
+            <div class="badge-col">
+              <span class="badge ghost" id="mxBaseBadge">기준점 없음</span>
+            </div>
+          </header>
+
+          <div class="mx-now" id="mxNow">
+            <span class="mx-note" id="mxNote">—</span>
+            <span class="mx-cents" id="mxCents"></span>
+            <span class="mx-sep" aria-hidden="true">·</span><span id="mxReg">—</span>
+            <span class="mx-sep" aria-hidden="true">·</span><span id="mxVowel">—</span>
+            <span class="mx-sep" aria-hidden="true">·</span><span id="mxDb">—</span>
+          </div>
+
+          <div class="drift-wrap" title="가장 가까운 반음 대비 ±50센트 편차 · 초록 띠 안(±10¢)이 중심입니다">
+            <div class="drift-head"><span>음정 편차 · ±50¢</span><b id="driftNow">—</b><em id="driftTrend">중심</em></div>
+            <canvas id="driftCanvas" aria-label="가장 가까운 반음 대비 센트 편차 띠"></canvas>
+          </div>
+
+          <div class="mx-gauges">
+            <div class="mx-gauge" id="mxMouthG">
+              <div class="mg-top"><span>입 세로/가로</span><b id="mxMouth">—</b></div>
+              <div class="mg-track"><i id="mxMouthBar" class="mg-fill"></i><em class="mg-mark" id="mxMouthMark"></em></div>
+              <div class="mg-sub" id="mxMouthSub">카메라를 켜면 표시</div>
+            </div>
+            <div class="mx-gauge" id="mxCheekG">
+              <div class="mg-top"><span>광대</span><b id="mxCheek">—</b></div>
+              <div class="mg-track mid"><i id="mxCheekBar" class="mg-fill"></i><em class="mg-zero" aria-hidden="true"></em></div>
+              <div class="mg-sub" id="mxCheekSub">기준점 대비</div>
+            </div>
+            <div class="mx-gauge" id="mxPitchG">
+              <div class="mg-top"><span>고개·턱</span><b id="mxPitch">—</b></div>
+              <div class="mg-track mid"><i id="mxPitchBar" class="mg-fill"></i><em class="mg-zero" aria-hidden="true"></em></div>
+              <div class="mg-sub" id="mxPitchSub">기준점 대비</div>
+            </div>
+          </div>
+
+          <div class="mx-rows">
+            <div class="mx-mini"><span>목·혀 텐션</span><b id="mxTension">—</b>
+              <div class="mg-track"><i id="mxTensionBar" class="mg-fill hot"></i></div>
+            </div>
+            <div class="mx-mini"><span>호흡 지지</span><b id="mxSupport">—</b>
+              <div class="mg-track"><i id="mxSupportBar" class="mg-fill"></i></div>
+            </div>
+          </div>
+
+          <p class="mx-msg" id="mxMsg">카메라를 켜면 입 모양·광대·고개를 내 기준점과 비교해 드립니다.</p>
+        </section>
+
+
+
       </div>
     </section>
 
+
+    <!-- ============ v5 precision acoustics (collapsible detail) ============ -->
+    <section class="v5stack" aria-label="정밀 분석 상세">
+    <details class="v5-fold" id="foldAcoustic">
+      <summary>
+        <span class="vf-title">성대 · 공명 정밀 지표</span>
+        <span class="vf-sub">CQ · 비음 · 고음 초점 · 경구개/연구개 · 성악/보컬</span>
+        <span class="vf-badge">음향 추정</span>
+        <span class="vf-arrow" aria-hidden="true">▾</span>
+      </summary>
+      <div class="v5-fold-body">
+<section class="card v5-card" id="acousticCard">
+        <header class="card-head">
+          <div>
+            <h2>성대 · 공명 정밀 지표</h2>
+            <p>단일 마이크 신호에서 계산한 음향 추정치</p>
+          </div>
+          <span class="badge ghost est" title="EGG·후두경·MRI 실측이 아니라 마이크 스펙트럼에서 계산한 추정치입니다">음향 추정</span>
+        </header>
+        <div class="v5-rows">
+          <div class="v5-row" title="H1−H2·스펙트럼 기울기·고주파 배음 감쇠로 추정한 성대 접촉률. EGG 실측이 아닙니다.">
+            <div class="v5-top"><span>성대 접촉률 · CQ 추정</span><b id="v5Cq">—</b></div>
+            <div class="mg-track"><i id="v5CqBar" class="mg-fill"></i></div>
+            <div class="v5-sub" id="v5CqSub">기식성 &lt;35 · 균형 45–65 · 압착 &gt;75</div>
+          </div>
+          <div class="v5-row" title="250–450Hz 비강 공명 + 800–1200Hz 반공명 딥 + F1 대역폭으로 추정한 비음 비율.">
+            <div class="v5-top"><span>비음 · 비강 울림 추정</span><b id="v5Nasal">—</b></div>
+            <div class="mg-track"><i id="v5NasalBar" class="mg-fill"></i></div>
+            <div class="v5-sub" id="v5NasalSub">구강 위주 ↔ 적정 비강 ↔ 과비음</div>
+          </div>
+          <div class="v5-row" title="2–4kHz 에너지 밀도와 F1/F2 안정성으로 본 고음 초점. 기준 음역에서는 참고값입니다.">
+            <div class="v5-top"><span>고음 초점</span><b id="v5Focus">—</b></div>
+            <div class="mg-track"><i id="v5FocusBar" class="mg-fill"></i></div>
+            <div class="v5-sub" id="v5FocusSub">퍼짐 ↔ 뒤로 넘어감 ↔ 앞쪽 초점</div>
+          </div>
+          <div class="v5-dual" title="1.5–3.5kHz 전방 밝기와 400–800Hz 후방·둥근 공명의 비율.">
+            <div class="v5-top"><span>경구개 : 연구개</span><b id="v5PalatalK">—</b></div>
+            <div class="dual-bar"><i id="v5PalatalFill" class="dual-a"></i></div>
+            <div class="dual-legend"><span id="v5PalatalL">경구개 —</span><span id="v5PalatalR">연구개 —</span></div>
+          </div>
+          <div class="v5-dual" title="가수 포먼트·어두운 모음 깊이·커버링·비브라토 vs 3–4kHz 트웽·개방 모음·직선음 비교.">
+            <div class="v5-top"><span>성악 : 보컬(실용)</span><b id="v5StyleK">—</b></div>
+            <div class="dual-bar"><i id="v5StyleFill" class="dual-b"></i></div>
+            <div class="dual-legend"><span id="v5ClassicL">성악 —</span><span id="v5StyleR">보컬 —</span></div>
+          </div>
+        </div>
+        <p class="fine est-note">H1−H2 · 대역 에너지 · F1 대역폭에서 계산한 추정치입니다. 실제 EGG 성대접촉률이나 후두경 소견이 아닙니다.</p>
+      </section>
+      </div>
+    </details>
+    <details class="v5-fold" id="foldBreath">
+      <summary>
+        <span class="vf-title">호흡 · 어택</span>
+        <span class="vf-sub">누출 원인 · 깊이 · 첫소리 · 예비 호흡</span>
+        <span class="vf-badge">음향 추정</span>
+        <span class="vf-arrow" aria-hidden="true">▾</span>
+      </summary>
+      <div class="v5-fold-body">
+<section class="card v5-card" id="breathCard">
+        <header class="card-head">
+          <div>
+            <h2>호흡 · 어택</h2>
+            <p>누출 원인 · 깊이 · 첫소리 · 예비 호흡</p>
+          </div>
+          <span class="badge ghost est" title="음량·음정 안정과 카메라 자세에서 계산한 추정치입니다">음향 추정</span>
+        </header>
+        <div class="v5-rows">
+          <div class="v5-row" title="저역 기본음 안정·F1 깊이·아포지오 일관성·고개 들림 없음(카메라)을 합친 추정치.">
+            <div class="v5-top"><span>호흡 깊이</span><b id="v5Depth">—</b></div>
+            <div class="mg-track"><i id="v5DepthBar" class="mg-fill"></i></div>
+            <div class="v5-sub" id="v5DepthSub">얕은 흉식·목 위주 ↔ 깊은 아포지오</div>
+          </div>
+          <div class="v5-block">
+            <div class="v5-block-head"><span>호흡 누출 원인</span><span class="badge tone-idle" id="v5LeakBadge">측정 대기</span></div>
+            <p class="v5-msg" id="v5LeakMsg">실시간 마이크를 켜고 소리를 내면 누출 원인을 판정합니다</p>
+          </div>
+          <div class="v5-block">
+            <div class="v5-block-head"><span>첫소리 어택 (Onset)</span><span class="badge tone-idle" id="v5OnsetBadge">대기</span></div>
+            <p class="v5-msg" id="v5OnsetMsg">첫소리를 내면 기식성·균형·경성 어택을 판별합니다</p>
+            <div class="onset-hist" id="onsetHist" aria-label="최근 첫소리 어택 이력"></div>
+          </div>
+          <div class="v5-block">
+            <div class="v5-block-head"><span>예비 호흡 (Inhale Prep)</span><span class="badge tone-idle" id="v5PrepBadge">대기</span></div>
+            <p class="v5-msg" id="v5PrepMsg">프레이즈 전 들숨과 고개·턱 움직임을 함께 봅니다</p>
+          </div>
+        </div>
+      </section>
+      </div>
+    </details>
+    <details class="v5-fold" id="foldFlow">
+      <summary>
+        <span class="vf-title">흐름 · 전환</span>
+        <span class="vf-sub">비브라토 파형 · 레가토 · 자음 복귀</span>
+        <span class="vf-badge">음향 추정</span>
+        <span class="vf-arrow" aria-hidden="true">▾</span>
+      </summary>
+      <div class="v5-fold-body">
+<section class="card v5-card" id="flowCard">
+        <header class="card-head">
+          <div>
+            <h2>흐름 · 전환</h2>
+            <p>비브라토 · 레가토 · 자음 복귀</p>
+          </div>
+          <span class="badge ghost est" title="최근 1.5–3초 프레임에서 계산한 음향 추정치입니다">음향 추정</span>
+        </header>
+        <div class="v5-rows">
+          <div class="v5-row">
+            <div class="v5-top"><span>비브라토 규칙성</span><b id="v5VibReg">—</b></div>
+            <div class="vib-metrics"><span>속도 <b id="v5VibRate">—</b></span><span>폭 <b id="v5VibDepth">—</b></span></div>
+            <canvas id="vibSpark" class="spark" aria-label="최근 F0 흔들림 파형"></canvas>
+            <div class="v5-sub" id="v5VibStatus">실시간 마이크에서 측정</div>
+          </div>
+          <div class="v5-row" title="모음이 바뀌는 순간 전후 200ms의 CQ·포먼트 변화 폭과 끊김을 본 점수.">
+            <div class="v5-top"><span>레가토 연결도</span><b id="v5Legato">—</b></div>
+            <div class="v5-sub" id="v5LegatoSub">모음이 바뀌는 순간의 접촉·공명 연결</div>
+          </div>
+          <div class="v5-row" title="짧은 무성·자음성 급락 뒤 CQ·경구개 초점이 직전 수준으로 돌아오는 시간.">
+            <div class="v5-top"><span>자음 복귀</span><b id="v5Recovery">—</b></div>
+            <div class="v5-sub" id="v5RecoverySub">자음 뒤 공명·접촉 회복</div>
+          </div>
+        </div>
+        <p class="fine">값은 최근 2–3초 프레임 기준 음향 추정입니다.</p>
+      </section>
+      </div>
+    </details>
+    <details class="v5-fold" id="foldViz">
+      <summary>
+        <span class="vf-title">스펙트럼 · 빠사지오 지도</span>
+        <span class="vf-sub">목표 공명대 오버레이 · 음정별 CQ 지도</span>
+        <span class="vf-badge">음향 추정</span>
+        <span class="vf-arrow" aria-hidden="true">▾</span>
+      </summary>
+      <div class="v5-fold-body">
+      <section class="v5viz" aria-label="스펙트럼과 빠사지오 지도">
+<section class="card" id="spectrumCard">
+        <header class="card-head">
+          <div>
+            <h2>실시간 스펙트럼 · 목표 공명대</h2>
+            <p>내 에너지가 목표 대역에 들어오는지</p>
+          </div>
+          <div class="badge-col">
+            <span class="badge ghost" id="specBand">가수 포먼트 2.5–3.5kHz</span>
+            <span class="badge" id="specShare">—</span>
+          </div>
+        </header>
+        <div class="screen spec-screen"><canvas id="specCanvas" aria-label="실시간 FFT 스펙트럼과 목표 공명대"></canvas></div>
+        <p class="fine">반투명 띠 = 지금 모드의 목표 공명대 · 노란 점선 = F1 · 오른쪽 배지 = 목표 대역 적중도</p>
+      </section>
+      <section class="card" id="pmapCard">
+        <header class="card-head">
+          <div>
+            <h2>음정별 빠사지오 지도</h2>
+            <p>음정마다 CQ · 비음 · CT/TA 기록</p>
+          </div>
+          <span class="badge ghost est" title="음정별로 쌓은 음향 추정 기록입니다">음향 추정</span>
+        </header>
+        <div class="screen pmap-screen"><canvas id="pmapCanvas" aria-label="음정별 성대 접촉률 지도"></canvas></div>
+        <div class="pmap-legend">
+          <span><i class="sw cq"></i>성대 접촉률</span>
+          <span><i class="sw nas"></i>비음</span>
+          <span><i class="sw ct"></i>CT / TA</span>
+          <span><i class="sw zone"></i>빠사지오 구간</span>
+          <span><i class="sw tr"></i>전환 후보</span>
+        </div>
+        <p class="fine" id="pmapNote">충분히 부르면 음정별 지도가 채워집니다</p>
+      </section>
+      </section>
+      </div>
+    </details>
+    </section>
 
     <!-- ============ coach · tension · passaggio ============ -->
     <section class="cockpit" aria-label="발성 코치">
@@ -566,6 +793,38 @@
         </div>
       </section>
     </section>
+
+    <!-- ============ today's prescription + drill gate ============ -->
+    <details class="v5-fold v5-rxfold" id="foldRx" open>
+      <summary>
+        <span class="vf-title">오늘의 맞춤 연습 처방</span>
+        <span class="vf-sub">지금 약점에 맞춘 드릴 · 3초 유지 게이트</span>
+        <span class="vf-badge">음향 기반</span>
+        <span class="vf-arrow" aria-hidden="true">▾</span>
+      </summary>
+      <div class="v5-fold-body">
+        <section class="card prescribe" id="prescribeCard" aria-label="오늘의 맞춤 연습 처방">
+        <header class="card-head">
+          <div>
+            <h2>오늘의 맞춤 연습 처방</h2>
+            <p>지금 측정된 약점에 맞춘 드릴 · 3초 유지 게이트</p>
+          </div>
+          <span class="badge ghost est" title="음향 추정값에서 고른 처방입니다 · 의학적 치료가 아닙니다">음향 기반</span>
+        </header>
+        <p class="rx-lead" id="rxLead">실시간 마이크를 켜고 소리를 내면 지금 약점에 맞춘 처방이 나옵니다.</p>
+        <ol class="rx-list" id="rxList">
+          <li class="rx-item"><div class="rx-top"><b>측정 대기</b></div><p class="rx-why">실시간 분석을 시작하면 처방이 갱신됩니다.</p></li>
+        </ol>
+        <div class="drill-box" id="drillBox" hidden>
+          <div class="drill-top"><b id="drillName">—</b><span class="mono" id="drillCount">0 / 5</span></div>
+          <div class="drill-track" id="drillTrack"><i id="drillHold"></i></div>
+          <div class="drill-foot"><span id="drillGoal">목표 —</span><span id="drillMsg"></span></div>
+          <button class="link-btn" id="drillStop" type="button">그만두기</button>
+        </div>
+        <p class="fine">처방은 음향 추정치에서 고르며, 목표를 3초 연속 유지할 때마다 1회 성공으로 셉니다(목표 5회). 의학적 치료가 아닙니다.</p>
+    </section>
+      </div>
+    </details>
 
     <!-- ============ training · compare · log ============ -->
     <details class="drawer lab" id="lab">
@@ -875,11 +1134,17 @@
       <p><b>트레이닝 · 비교 · 로그</b>: <b>아르페지오 트레이너</b>는 성종의 1차 빠사지오 아래(바리톤 F3–F4)에서 시작하는 기준음을 기기 안에서 합성해 연주하고, 마이크를 켜면 내 음정이 목표선 위에 겹쳐 그려집니다. 빠사지오 구간은 색으로 표시됩니다. <b>A/B 테이크</b>는 최근 5초 프레이즈를 두 번 저장해 울림·텐션·지지·모음 명료도의 차이를 보여 줍니다. <b>워밍업 로그</b>는 오늘의 지지 안정도·텐션·링을 이 기기에 쌓아 최근 추이를 그립니다.</p>
       <p><b>5모음 균일화</b>는 한 호흡에 [이 → 에 → 아 → 오 → 우]를 이어 부를 때 모음마다 2.5–3.5kHz 광대 공명(링) 비율과 입 세로/가로 유지 편차를 재서 <b>균일도 점수</b>와 <b>가장 흔들린 모음</b>을 알려 줍니다. <b>SOVT 비교</b>는 ① [아] 3초 → ② 립트릴·허밍 10초 → ③ 다시 [아] 3초를 자동으로 진행해 목 텐션·지지·광대 링·H1−H2 변화를 한눈에 보여 줍니다.</p>
       <p><b>끝음 진단</b>은 1.5초 넘게 이어진 프레이즈가 끝날 때 마지막 1.2초를 다시 보며 음정이 15¢ 넘게 쳐졌는지, 지지 점수가 떨어졌는지, 고개가 들렸는지, 텐션이 올랐는지 확인해 <b>끝음</b> 배지와 처방을 보여 줍니다. <b>분석 중지</b>를 누르면(유효 발성 5초 이상) 이번 연습의 문제 패턴 상위 2개와 <b>내일 먼저 할 1줄 처방</b>을 담은 요약 카드가 뜹니다.</p>
-      <p><b>얼굴 라이브</b>는 전면 카메라로 입술 윤곽·광대/윗볼·고개 축을 그리며 발성을 봅니다. 영상과 랜드마크 계산은 이 기기 안에서만 하고 서버로 보내지 않습니다. 고개를 크게 돌리거나(좌우 28° 초과) 기울이면(20° 초과) 그 프레임은 버리고, 값은 부드럽게 다듬어 1픽셀 흔들림에 조언이 바뀌지 않게 했습니다.</p>
+      <p><b>얼굴 라이브</b>는 전면 카메라로 입술 윤곽·광대/윗볼·고개 축을 그리며 발성을 봅니다. 영상과 랜드마크 계산은 이 기기 안에서만 하고 서버로 보내지 않습니다. 고개를 크게 돌리거나(좌우 28° 초과) 기울이면(20° 초과) 그 프레임은 버리고, 값은 부드럽게 다듬어 1픽셀 흔들림에 조언이 바뀌지 않게 했습니다. v5에서는 롤·요·피치를 역회전한 머리 좌표계에서 재고, 직전 5프레임 중앙값에서 크게 벗어난 한 장은 <b>이상치로 버리며</b>, 머리가 움직이는 동안은 스무딩을 더 세게 합니다. 카메라 칩의 <b>자세</b>는 지금 보정이 얼마나 들어가는지 보여 줍니다.</p>
       <p><b>2초 기준점</b>은 편한 중음 [아]를 2초 부르는 동안 모은 유효 프레임의 중앙값을 내 기준으로 저장합니다. 이후에는 절대 수치가 아니라 내 기준 대비 변화(광대 −12%·입 가로 +18%·고개 +6°)로 알려 줍니다. 프레임이 15장보다 적으면 저장하지 않고 다시 측정합니다.</p>
       <p><b>🎬 녹화·복기</b>는 소리와 얼굴을 함께 최대 60초 담고, 과긴장·광대 처짐·고개 들림·입 퍼짐이 생긴 순간을 타임라인에 점으로 표시합니다. 점을 누르면 그 순간부터 바로 재생합니다. 영상은 이 기기 메모리에만 있습니다.</p>
       <p><b>🎹 피아노 반주</b>는 기기 안에서 피아노 톤을 합성해 5음 스케일·아르페지오를 반주합니다. 반주 중에는 목표 음과 내 음정 편차, 입·광대·텐션을 함께 봅니다. <b>손 안 대고</b>를 켜면 한 번 끝난 뒤 1.5초쯤 무음이면 자동으로 반음 올려 다음 반주를 시작합니다(성종 상한에 닿으면 내려옵니다).</p>
       <p><b>🔄 업데이트</b>는 <code>version.json</code>으로 최신 웹·앱 버전을 확인합니다. 웹이 새로우면 새로고침하고, 앱(APK)이 새로우면 내려받기 링크를 엽니다.</p>
+      <p><b>지금 핵심</b>은 연습 중 눈에 두는 네 수치입니다. <b>접촉률 CQ</b>(H1−H2·스펙트럼 기울기로 추정, 기식성 &lt;35 / 균형 45–65 / 압착 &gt;75), <b>비음</b>(250–450Hz 비강 공명과 800–1200Hz 반공명 딥, 구강 &lt;30 / 적정 30–55 / 과비음 &gt;60), <b>호흡 깊이</b>(음량·음정 안정 + 저역 충실도 + 카메라 자세), <b>고음 초점</b>(2–4kHz 밀도 + F1/F2 안정성)입니다. 카드 아래 <b>한 줄 처방</b>은 가장 약한 지표에 맞춘 드릴 하나를 요약합니다.</p>
+      <p><b>음향 추정 안내</b>: 비음 %·접촉률(CQ)·경구개/연구개·성악/보컬·CT/TA·호흡 깊이는 <b>단일 마이크 신호에서 계산한 추정치</b>입니다. EGG(전기성문파형), 후두경, MRI처럼 성대를 직접 재는 의학 기기가 아니며 진단이 아닙니다. 그래서 모든 카드에 <b>음향 추정</b> 배지를 달고, 같은 조건에서 서로 비교하는 용도로 씁니다.</p>
+      <p><b>성대 단면(CT/TA)</b>은 후두경 시점 아래에 옆에서 본 성대 단면을 하나 더 그립니다. <b>업피치(CT)</b>는 윤상갑상근이 성대를 앞뒤로 길고 얇게 당긴 상태, <b>다운피치(TA)</b>는 갑상피열근이 성대를 짧고 두껍게 만든 상태입니다. 높은 음·밝은 소리에서 CT가, 낮은 음·두꺼운 접촉에서 TA가 올라가고, 가운데 막대가 두 힘의 접촉 면적입니다.</p>
+      <p><b>접기/펼치기</b>: 비브라토 파형·경구개/연구개·성악/보컬·빠사지오 지도·스펙트럼 오버레이·어택/레가토/예비 호흡/자음 복귀·맞춤 처방은 <b>제목을 눌러 펼치는</b> 상세 카드에 모았습니다. 연습 중에는 접어 두고, 필요할 때만 펼치세요. 펼침 상태는 이 기기에 기억됩니다. 맨 아래 <b>오늘의 맞춤 연습 처방</b>은 기본으로 펼쳐 두었습니다.</p>
+      <p><b>실전 디테일</b>: <b>레가토 연결도</b>는 모음이 바뀌는 순간 전후 200ms의 CQ·포먼트 변화와 끊김을 봅니다. <b>자음 복귀</b>는 짧은 무성 급락 뒤 경구개 초점과 CQ가 직전 수준으로 돌아오는 시간(ms)입니다. <b>예비 호흡</b>은 프레이즈 전 0.4초 이상의 들숨에서 고개·턱 움직임과 흡기 소음을 보고 <b>고요하고 깊은 들숨</b>과 <b>얕은 들이쉼</b>을 구분합니다. <b>음정 편차 띠</b>는 가장 가까운 반음 대비 ±50¢를 초록(±10¢) 구역과 함께 보여 주어 샤프·플랫 경향을 바로 알 수 있습니다. <b>빠사지오 지도</b>는 음정마다 평균 CQ·비음·CT/TA를 쌓아 성구가 바뀌는 음을 표시합니다.</p>
+      <p><b>드릴 게이트</b>: 처방 카드에서 <b>[이 드릴 시작]</b>을 누르면 목표(예: 비음 30% 이하, 접촉률 45–70%, 호흡 깊이 60% 이상)를 <b>3초 연속 유지</b>할 때마다 성공이 1회 올라가고 5회면 완료됩니다. 지금 값과 유지 막대가 함께 움직입니다.</p>
       <p><b>다음에 붙일 수 있는 것</b>: 녹음 보관함과 테이크 다시 듣기, 성종별 목표 음역 커리큘럼(빠사지오 전후 3음), 프레이즈 시작 전 3초 카운트다운. 모두 무료·기기 내 계산으로 붙일 수 있습니다.</p>
     </div>
   </details>
