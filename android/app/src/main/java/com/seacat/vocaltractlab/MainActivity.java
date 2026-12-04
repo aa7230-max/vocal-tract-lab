@@ -17,19 +17,24 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * 성대·발성 랩 웹앱(https://aa7230-max.github.io/vocal-tract-lab/)을 그대로 띄우는 얇은 껍데기.
  * 웹은 GitHub Pages에서 계속 갱신되므로, 이 껍데기는 한 번만 설치하면 된다.
+ * 카메라 라이브 코칭을 위해 CAMERA 런타임 권한과 RESOURCE_VIDEO_CAPTURE 승인을 함께 처리한다.
  */
 public class MainActivity extends Activity {
 
-    private static final String START_URL = "https://aa7230-max.github.io/vocal-tract-lab/";
+    private static final String APK_VERSION = "1.1.0";
+    private static final String START_URL = "https://aa7230-max.github.io/vocal-tract-lab/?apk=" + APK_VERSION;
     private static final String SITE_HOST = "aa7230-max.github.io";
     private static final String BACKGROUND_COLOR = "#0b1020";
-    private static final int REQUEST_RECORD_AUDIO = 4210;
+    private static final int REQUEST_AV = 4210;
 
     private WebView webView;
-    private PermissionRequest pendingAudioRequest;
+    private PermissionRequest pendingRequest;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -76,6 +81,7 @@ public class MainActivity extends Activity {
                 if (isInAppUrl(uri)) {
                     return false;
                 }
+                // APK 내려받기 등은 브라우저로 넘긴다.
                 openExternally(uri);
                 return true;
             }
@@ -94,15 +100,18 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPermissionRequestCanceled(PermissionRequest request) {
-                if (pendingAudioRequest == request) {
-                    pendingAudioRequest = null;
+                if (pendingRequest == request) {
+                    pendingRequest = null;
                 }
             }
         });
 
-        // 실시간 마이크(getUserMedia)를 쓰므로 시작할 때 한 번 권한을 묻는다.
-        if (!hasRecordAudioPermission()) {
-            requestRecordAudioPermission();
+        // 마이크·카메라를 함께 쓸 수 있도록 시작할 때 한 번에 묻는다.
+        List<String> needed = new ArrayList<>();
+        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) needed.add(Manifest.permission.RECORD_AUDIO);
+        if (!hasPermission(Manifest.permission.CAMERA)) needed.add(Manifest.permission.CAMERA);
+        if (!needed.isEmpty()) {
+            requestPermissions(needed.toArray(new String[0]), REQUEST_AV);
         }
 
         webView.loadUrl(START_URL);
@@ -121,54 +130,63 @@ public class MainActivity extends Activity {
         }
     }
 
-    private boolean hasRecordAudioPermission() {
-        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    private boolean hasPermission(String permission) {
+        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void requestRecordAudioPermission() {
-        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_RECORD_AUDIO);
-    }
-
-    /** 웹의 getUserMedia(마이크) 요청을 안드로이드 권한과 이어 준다. */
+    /** 웹의 getUserMedia(마이크·카메라) 요청을 안드로이드 권한과 이어 준다. */
     private void handleWebPermissionRequest(PermissionRequest request) {
-        String[] resources = request.getResources();
-        boolean wantsAudio = false;
-        if (resources != null) {
-            for (String resource : resources) {
-                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
-                    wantsAudio = true;
-                    break;
-                }
-            }
+        String[] resources = request.getResources() == null ? new String[0] : request.getResources();
+        boolean wantsAudio = false, wantsVideo = false;
+        for (String resource : resources) {
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) wantsAudio = true;
+            else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) wantsVideo = true;
         }
-        if (!wantsAudio) {
+        if (!wantsAudio && !wantsVideo) {
             request.deny();
             return;
         }
-        if (hasRecordAudioPermission()) {
-            request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+        List<String> grant = new ArrayList<>();
+        List<String> needed = new ArrayList<>();
+        if (wantsAudio) {
+            if (hasPermission(Manifest.permission.RECORD_AUDIO)) grant.add(PermissionRequest.RESOURCE_AUDIO_CAPTURE);
+            else needed.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (wantsVideo) {
+            if (hasPermission(Manifest.permission.CAMERA)) grant.add(PermissionRequest.RESOURCE_VIDEO_CAPTURE);
+            else needed.add(Manifest.permission.CAMERA);
+        }
+        if (needed.isEmpty()) {
+            request.grant(grant.toArray(new String[0]));
             return;
         }
-        pendingAudioRequest = request;
-        requestRecordAudioPermission();
+        pendingRequest = request;
+        requestPermissions(needed.toArray(new String[0]), REQUEST_AV);
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != REQUEST_RECORD_AUDIO) {
+        if (requestCode != REQUEST_AV) {
             return;
         }
-        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-        PermissionRequest pending = pendingAudioRequest;
-        pendingAudioRequest = null;
+        PermissionRequest pending = pendingRequest;
+        pendingRequest = null;
         if (pending == null) {
             return;
         }
-        if (granted) {
-            pending.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
-        } else {
+        List<String> grant = new ArrayList<>();
+        for (String resource : pending.getResources()) {
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource) && hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                grant.add(PermissionRequest.RESOURCE_AUDIO_CAPTURE);
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource) && hasPermission(Manifest.permission.CAMERA)) {
+                grant.add(PermissionRequest.RESOURCE_VIDEO_CAPTURE);
+            }
+        }
+        if (grant.isEmpty()) {
             pending.deny();
+        } else {
+            pending.grant(grant.toArray(new String[0]));
         }
     }
 
