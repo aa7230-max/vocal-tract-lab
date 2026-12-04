@@ -6453,7 +6453,13 @@ function paintFace(g, map, lm, o) {
   g.setLineDash([px(3.6), px(3)]);
   g.lineWidth = px(1.7);
   g.strokeStyle = guideCol;
-  g.beginPath(); g.ellipse(cx, cy, rx, ry, 0, 0, TAU); g.stroke();
+  /* 아주 오래된 WebView에는 ellipse 가 없을 수 있어 원을 늘려 그린다 */
+  if (typeof g.ellipse === 'function') {
+    g.beginPath(); g.ellipse(cx, cy, rx, ry, 0, 0, TAU); g.stroke();
+  } else {
+    g.save(); g.translate(cx, cy); g.scale(1, Math.max(0.05, ry / Math.max(1e-6, rx)));
+    g.beginPath(); g.arc(0, 0, rx, 0, TAU); g.stroke(); g.restore();
+  }
   g.setLineDash([]);
   /* 지금 벌어진 세로 길이 — 점선 타원(권장)에 닿는지 바로 보인다 */
   g.lineWidth = px(1.6);
