@@ -1,7 +1,7 @@
 {
-  "webVersion": "4.2.0",
-  "apkVersion": "1.1.0",
+  "webVersion": "4.3.0",
+  "apkVersion": "1.1.1",
   "apkUrl": "https://github.com/aa7230-max/vocal-tract-lab/releases/latest/download/vocal-tract-lab.apk",
-  "notes": "카메라 얼굴 라이브 코칭 · 내 2초 기준점 · 소리+얼굴 동시 녹화 복기 · 피아노 스케일 반주(손 안 대고 자동 진행) · 배경음 속 피치 안정화(노이즈 억제·SNR 게이트) · 눈에 띄는 업데이트 버튼",
+  "notes": "즉각 반응(0.22–0.45초) · 카메라 3단 폴백·GPU 4초 타임아웃 · 마이크 입력 실시간 미터·잡음 억제 토글 · 호흡 지지 음성학+몸 밸런스 처방 · 프레이즈 끝음 진단 · 5모음 균일화 · SOVT 비교 · 연습 1장 요약 · 미니앱 카메라/마이크 웹 링크",
   "updated": "2026-12-04"
 }

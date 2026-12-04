@@ -2481,6 +2481,35 @@ function ensureCtx() {
   if (actx.state === 'suspended') actx.resume().catch(() => {});
   return actx;
 }
+
+/* 안드로이드 WebView·크롬은 사용자 터치 뒤에야 오디오 그래프가 흐른다.
+   resume()은 비동기라서, 기다리지 않고 analyser를 읽으면 계속 0만 나온다
+   ("소리를 냈는데 아무 반응이 없다"의 대표 원인). */
+async function ensureCtxReady() {
+  const ctx = ensureCtx();
+  if (!ctx) return null;
+  for (let i = 0; i < 14 && ctx.state !== 'running'; i++) {
+    try { await ctx.resume(); } catch (e) { /* 제스처 밖이면 아래 unlock이 처리 */ }
+    if (ctx.state === 'running') break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return ctx;
+}
+
+/* 마이크가 켜진 뒤에도 suspended로 남는 기기를 위한 안전장치: 화면 한 번 터치로 깨운다 */
+function armAudioUnlock() {
+  if (window.__vtUnlockArmed) return;
+  window.__vtUnlockArmed = true;
+  const kick = () => {
+    if (actx && actx.state !== 'running') actx.resume().catch(() => {});
+    if (actx && actx.state === 'running') {
+      document.removeEventListener('pointerdown', kick, true);
+      document.removeEventListener('touchstart', kick, true);
+    }
+  };
+  document.addEventListener('pointerdown', kick, true);
+  document.addEventListener('touchstart', kick, true);
+}
 function stopNode() {
   if (anode) {
     try { anode.onended = null; anode.stop(); } catch (e) { /* already stopped */ }
@@ -2773,10 +2802,44 @@ const LIVE_FMIN = 100;
 const LIVE_FMAX = 4000;
 const LIVE_SPEC_HZ = 16000 / 512;
 const LIVE_ROWS = 180;
+/* 이 정도 크기(-48 dBFS)만 들어와도 '소리 입력 중'으로 바로 반응한다 */
+const INPUT_DB_THRESH = -48;
+/* 입력이 살아 있다고 볼 최근 시간 */
+const INPUT_FRESH_MS = 320;
 const MIC_HINT = '탭하면 마이크를 켭니다';
 const MIC_BLOCKED = '미니앱 보안상 실시간 마이크는 차단되어 녹음 파일 업로드·시뮬레이터로 동작합니다. 실시간 마이크는 웹 링크에서 이용할 수 있습니다.';
 const MIC_DENIED = '마이크 권한이 허용되지 않았습니다. 주소창의 마이크 권한을 허용으로 바꾼 뒤 다시 눌러 주세요.';
 const MIC_FAIL = '실시간 마이크를 열 수 없습니다. 이 브라우저가 지원하지 않거나, 다른 앱이 마이크를 쓰고 있을 수 있습니다.';
+const MIC_DEAD = '마이크는 켜졌는데 소리가 0으로 들어와요 · 화면을 한 번 탭하면 오디오가 다시 켜집니다';
+const DSP_KEY = 'vtl.micdsp.v2';
+
+/* 브라우저 잡음 억제·에코 캔슬 기본값.
+   성악은 배음이 많고 저음이 길게 이어져, 억제 필터가 걸리면 통째로 무음 처리되는
+   기기가 있다. 기본은 끄고, 필요하면 [🎙️ 잡음 억제] 버튼으로 켤 수 있게 한다. */
+function micDspPref() {
+  try {
+    const p = JSON.parse(localStorage.getItem(DSP_KEY) || 'null');
+    if (p && typeof p.ns === 'boolean') return { ns: p.ns, aec: !!p.aec };
+  } catch (e) { /* storage unavailable */ }
+  return { ns: false, aec: false };
+}
+function saveMicDspPref(p) {
+  try { localStorage.setItem(DSP_KEY, JSON.stringify({ ns: !!p.ns, aec: !!p.aec })); } catch (e) { /* ignore */ }
+}
+function micDspButton() {
+  const b = $('btnMsDsp');
+  if (!b) return;
+  const p = micDspPref();
+  b.setAttribute('aria-pressed', p.ns ? 'true' : 'false');
+  b.textContent = p.ns ? '🎙️ 잡음 억제 켬' : '🎙️ 잡음 억제 끔';
+}
+function toggleMicDsp() {
+  const p = micDspPref();
+  const next = { ns: !p.ns, aec: !p.ns };
+  saveMicDspPref(next);
+  micDspButton();
+  calStatus(next.ns ? '잡음 억제를 켰어요 · 주변 소음은 줄지만 성악 저음·배음이 깎일 수 있어요' : '잡음 억제를 껐어요 · 내 목소리 배음과 저음이 그대로 들어옵니다');  if (S.live.active) startMic({ restart: true });
+}
 const LIVE_W8 = hamming(320);
 const LIVE_W16 = hamming(512);
 
@@ -2784,18 +2847,36 @@ function inEmbeddedFrame() {
   try { return window.self !== window.top; } catch (e) { return true; }
 }
 
+/* 미니앱(iframe) 안에서는 getUserMedia가 보안 정책으로 막힌다.
+   그때는 제한 안내 + 실제 <a href> 링크 버튼을 보여 준다(스크립트 이동은 차단됨). */
+function bootEmbedded() {
+  const blocked = inEmbeddedFrame() || !navigator.mediaDevices
+    || typeof navigator.mediaDevices.getUserMedia !== 'function';
+  if (!blocked) return;
+  document.body.classList.add('is-embedded');
+  for (const id of ['embedNote', 'camEmbed']) {
+    const el = $(id);
+    if (el) el.hidden = false;
+  }
+  if (!CAM.on) CAM.status = 'blocked';
+  camNote('미니앱 안에서는 카메라·마이크가 제한돼요 · 아래 [🌐 웹에서 카메라·마이크 열기] 링크로 열면 바로 쓸 수 있어요', true);
+  micStatus('blocked');
+  camPaint();
+}
+
 function micStatus(kind) {
   const el = $('micStatus');
   if (!el) return;
-  const warn = kind === 'blocked' || kind === 'denied' || kind === 'fail';
+  const warn = kind === 'blocked' || kind === 'denied' || kind === 'fail' || kind === 'dead';
   el.classList.toggle('show', warn);
   el.textContent = kind === 'blocked' ? MIC_BLOCKED
     : kind === 'denied' ? MIC_DENIED
       : kind === 'fail' ? MIC_FAIL
-        : kind === 'opening' ? '마이크 권한을 확인하는 중…'
-          : kind === 'listening' ? '듣는 중 · 소리를 내면 바로 분석됩니다'
-            : kind === 'paused' ? '마이크를 껐습니다 · 마지막 구간 값은 그대로 남습니다'
-              : MIC_HINT;
+        : kind === 'dead' ? MIC_DEAD
+          : kind === 'opening' ? '마이크 권한을 확인하는 중…'
+            : kind === 'listening' ? '듣는 중 · 소리를 내면 바로 분석됩니다'
+              : kind === 'paused' ? '마이크를 껐습니다 · 마지막 구간 값은 그대로 남습니다'
+                : MIC_HINT;
 }
 
 function micButton(on) {
@@ -2844,8 +2925,17 @@ function liveReset() {
   L.lastReport = 0;
   L.noiseFloor = 0.002;
   L.voiceRun = 0;
+  L.inDb = -120;
+  L.inAt = 0;
+  L.silentSince = 0;
+  L.deadAudio = false;
+  L.lastInputAt = 0;
   L.smooth = null;
   L.cal = null;
+  L.runStart = 0;
+  L.runEnd = 0;
+  L.lastPhraseEnd = null;
+  L.deadAnnounced = false;
 }
 
 function stopMic(opts) {
@@ -2871,6 +2961,7 @@ function stopMic(opts) {
     micStatus('paused');
     setSourceChip('마이크 정지 · ' + fmtTime(L.now));
     refreshLiveAnalysis(true);
+    maybeSessionSummary();
     autoPhraseSummary();
   } else {
     micStatus(MIC_HINT);
@@ -2890,7 +2981,11 @@ async function startMic(opts) {
     micStatus(inEmbeddedFrame() ? 'blocked' : 'fail');
     return;
   }
+  const dsp = micDspPref();
+  const useAec = o.aec === undefined ? !!dsp.aec : !!o.aec;
+  const useNs = o.ns === undefined ? !!dsp.ns : !!o.ns;
   const my = ++micToken;
+  armAudioUnlock();
   micStatus('opening');
   micButton(true);
   let stream = null;
@@ -2898,8 +2993,10 @@ async function startMic(opts) {
     stream = await Promise.race([
       md.getUserMedia({
         audio: {
-          echoCancellation: o.aec !== false,
-          noiseSuppression: o.ns !== false,
+          /* 성악 분석에서는 브라우저 잡음 억제·에코 캔슬이 배음과 저음을 깎아
+             소리를 통째로 무음 처리하는 기기가 있다. 기본은 끔, 필요하면 버튼으로 켠다. */
+          echoCancellation: useAec,
+          noiseSuppression: useNs,
           autoGainControl: false,
           channelCount: 1,
         },
@@ -2925,7 +3022,7 @@ async function startMic(opts) {
     try { stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ }
     return;
   }
-  const ctx = ensureCtx();
+  const ctx = await ensureCtxReady();
   if (!ctx) {
     try { stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ }
     L.status = 'failed';
@@ -2965,9 +3062,16 @@ async function startMic(opts) {
   }
   pause();
   liveReset();
+  S.session = { events: [] };
+  if (ctx.state !== 'running') { try { await ctx.resume(); } catch (e) { /* ignore */ } }
   L.stream = stream;
-  L.aec = o.aec !== false;
-  L.ns = o.ns !== false;
+  L.aec = useAec;
+  L.ns = useNs;
+  L.audioState = ctx.state;
+  L.silentSince = 0;
+  L.deadAudio = false;
+  L.inDb = -120;
+  L.inAt = 0;
   L.src = src;
   L.hp = hp;
   L.lp = lp;
@@ -3020,15 +3124,34 @@ function tickLive(nowMs) {
   for (let i = 0; i < L.buf.length; i++) sum += L.buf[i] * L.buf[i];
   const rms = Math.sqrt(sum / L.buf.length);
 
+  /* 입력 신호 계기 — 음정이 잡히기 전에도 "내 소리가 들어오고 있다"를 바로 보여 준다 */
+  const inDb = 20 * Math.log10(Math.max(1e-7, rms));
+  L.inDb = inDb;
+  L.inAt = nowMs;
+  if (inDb > INPUT_DB_THRESH) L.lastInputAt = nowMs;
+  if (rms < 1e-5) {
+    if (!L.silentSince) L.silentSince = nowMs;
+    L.deadAudio = (nowMs - L.silentSince) > 1500;
+    if (L.deadAudio && !L.deadAnnounced) {
+      L.deadAnnounced = true;
+      micStatus('dead');
+    }
+  } else {
+    if (L.deadAnnounced) { L.deadAnnounced = false; micStatus('listening'); }
+    L.silentSince = 0;
+    L.deadAudio = false;
+  }
+
   /* adaptive noise floor: tracked from quiet stretches, so room noise and
      consonants are not read as a vowel. Speech needs ~2.4x the floor. */
   if (!L.noiseFloor) L.noiseFloor = 0.002;
   if (rms < L.noiseFloor * 1.8) L.noiseFloor = L.noiseFloor * 0.9 + rms * 0.1;
   else L.noiseFloor = Math.min(L.noiseFloor * 1.0006 + 1e-7, 0.03);
   const gate = Math.max(0.0045, L.noiseFloor * 2.4);
-  /* 배경음 대비 신호비(SNR) — 반주·환경 소음이 섞여도 이 선을 넘어야 발성으로 본다 */
+  /* 배경음 대비 신호비(SNR) — 반주·환경 소음이 섞여도 이 선을 넘어야 발성으로 본다.
+     부드러운 가성·시작음을 놓치지 않도록 예전 9dB에서 5.5dB로 낮춰다. */
   const snr = 20 * Math.log10(Math.max(1e-7, rms) / Math.max(1e-7, L.noiseFloor));
-  const strong = rms > gate && snr > 9;
+  const strong = rms > gate && snr > 5.5;
 
   const ds = resample(L.buf, sr, 16000);
   const W = 512;
@@ -3036,7 +3159,7 @@ function tickLive(nowMs) {
   let f0 = 0, conf = 0, tonal = null;
   if (strong) {
     const y = trackPitch(ds, off, W, 16000, 60, 1250);
-    if (y.clarity > 0.5) { f0 = y.f0; conf = y.clarity; }
+    if (y.clarity > 0.4) { f0 = y.f0; conf = y.clarity; }
   }
   /* 배음 일관성: f0(또는 2f0) 근처에 뚜렷한 음조 피크가 있는지 확인해 잡음·잔향을 걸러 낸다 */
   if (f0 > 0 && L.specBuf && L.analyser) {
@@ -3079,7 +3202,7 @@ function tickLive(nowMs) {
 
   /* voiced gate: two clean voiced frames in a row before formants are read,
      so breath noise, silence and consonants never scramble the vowel */
-  const voiced = f0 > 0 && conf >= 0.55 && rms > gate * 1.15 && snr > 8.5;
+  const voiced = f0 > 0 && conf >= 0.42 && rms > gate * 1.15 && snr > 5.5;
   L.voiceRun = voiced ? Math.min(40, L.voiceRun + 1) : 0;
   const reliable = voiced && L.voiceRun >= 2;
 
@@ -3249,8 +3372,8 @@ function liveSummary() {
   if (!fr.length) return emptyLive().summary;
   const now = L.now;
   const recent = fr.filter((f) => f.t > now - 8);
-  const voiced = recent.filter((f) => f.f0 > 0 && f.conf > 0.45);
-  const allVoiced = fr.filter((f) => f.f0 > 0 && f.conf > 0.45);
+  const voiced = recent.filter((f) => f.f0 > 0 && f.conf > 0.38);
+  const allVoiced = fr.filter((f) => f.f0 > 0 && f.conf > 0.38);
   const n = fr.length;
   const fps = n > 1 && fr[n - 1].t > fr[0].t ? (n - 1) / (fr[n - 1].t - fr[0].t) : 20;
   const formFrames = recent.filter((f) => f.f1 > 150 && f.f2 > f.f1 && f.f3 > f.f2);
@@ -3594,15 +3717,15 @@ function coachLine(ev) {
 /* ============================================================
    실시간 조언 알림 — 헤더 아래 고정 배너
    소리가 실제로 들어오는 동안에만 지금 상태와 한 줄 조언을 보여 준다.
-   · 문구는 후보가 1.3초 이상 유지될 때만 바뀐다(과긴장으로 올라갈 때는 0.65초).
-   · 한 문구는 최소 0.9초 머문다.
-   · 소리가 끊기면 2초간 마지막 조언을 남긴 뒤 대기로 돌아간다.
+   · 노래하는 동안 "한 박자 늦다"는 느낌을 없애기 위해 전환을 짧게 잡았다.
+     문구는 450ms(과긴장으로 올라갈 때 220ms) 유지되면 바뀌고, 최소 350ms 머문다.
+   · 소리가 끊기면 1.6초간 마지막 조언을 남긴 뒤 대기로 돌아간다.
    ============================================================ */
 const ALERT_KEY = 'vtl.alert.v1';
-const AL_SWITCH_MS = 1300;
-const AL_SWITCH_FAST_MS = 650;
-const AL_MIN_DWELL_MS = 900;
-const AL_HOLD_MS = 2000;
+const AL_SWITCH_MS = 450;
+const AL_SWITCH_FAST_MS = 220;
+const AL_MIN_DWELL_MS = 350;
+const AL_HOLD_MS = 1600;
 const AL = {
   on: true,
   cur: null, curAt: 0,
@@ -3655,6 +3778,68 @@ function alertStateText(ev, fr) {
   return parts.join(' · ');
 }
 
+/* ============================================================
+   호흡 지지 처방 — 음성학 교정 + 신체 밸런스 교정을 한 쌍으로
+   "지지가 부족해요"로 끝내지 않고, 원인(공기 샘 / 음량·음정 흔들림 /
+   고음에서 목이 대신 버팀)에 따라 성대·공명을 어떻게 바꿀지와
+   몸(발끝·무릎·골반·갈비·아랫배)을 어떻게 세울지를 함께 적는다.
+   ============================================================ */
+function supportRx(ev) {
+  const style = styleMode();
+  const sup = ev && ev.support ? ev.support : null;
+  const ten = ev && ev.tension ? ev.tension.score : null;
+  const score = sup ? sup.score : null;
+  const add = ev && ev.add ? ev.add.add : null;
+  const zoneCode = ev && ev.zone ? ev.zone.code : 0;
+  const high = zoneCode >= 1;
+  const wobble = !!(sup && (sup.cv > 0.34 || sup.rough > 34));
+  const breathy = add != null && add < 0.42;
+  const squeezed = ten != null && ten >= 78;
+  const camHead = !!(CAM.on && CAM.delta && CAM.flag.pitch && performance.now() - CAM.faceAt < camFreshMs());
+  if (high && ((squeezed && (score == null || score < 65)) || camHead || (score != null && score < 42))) {
+    return {
+      key: 'high', tone: 'warn', tag: '고음 지지 끊김',
+      phon: '지지가 꺾이며 목이 대신 버티고 있어요 → 고개·턱 들림을 내리고, 횡격막의 이완 버팀을 유지한 채 광대(윗볼)를 열어 피열근 효율로 소리를 넘기세요',
+      body: '무릎을 살짝 굽혀 골반에 무게를 내리고, 갈비 아래가 접히지 않게 옆으로 버틴 채 발끝→무릎→골반 지지선을 세우세요',
+      short: '지지가 꺾여 목이 대신 버팀 → 고개·턱 내리고 광대를 열어 피열근으로 넘기기, 갈비는 옆으로 버티기',
+    };
+  }
+  if (breathy && (score == null || score < 55)) {
+    return {
+      key: 'breath', tone: 'caution', tag: '공기 샘 · 지지 풀림',
+      phon: '바람이 새며 지지가 풀렸어요 → [오]/[우] 모양으로 입술을 살짝 모아 성대를 먼저 가볍게 모으고, 혀뿌리를 띄운 채 소리를 광대 안쪽(윗볼)에 얹으세요',
+      body: '엄지발가락·무릎·골반 정렬을 세우고, 갈비뼈를 옆으로 넓게 연 아포지오를 유지한 채 아랫배·둔근으로 천천히 버티세요(배를 밀어내지 말 것)',
+      short: '[오]/[우]로 성대를 살짝 모아 광대에 얹고, 갈비 연 아포지오 유지하며 아랫배로 버티기',
+    };
+  }
+  if (score != null && score < 45) {
+    return {
+      key: 'weak', tone: 'caution', tag: wobble ? '음량·음정 흔들림' : '호흡 지지 약함',
+      phon: wobble
+        ? '음량과 음정이 함께 흔들려 지지가 끊겼어요 → 크게 부르려 하지 말고 [아]를 [오] 쪽으로 살짝 좁혀 공기 흐름을 일정하게 만들고, 성대 접촉은 누르지 않은 채 조금만 더하세요'
+        : '지지가 바닥에 닿지 않아 소리가 떠 있어요 → [오] 모음으로 공기를 일정하게 내보내며 성대를 가볍게 모으고, 혀뿌리를 띄워 광대 울림에 얹으세요',
+      body: '발바닥 세 점(엄지·새끼·뒤꿈치)으로 바닥을 누르고 무릎은 잠그지 않은 채 골반을 세우세요. 갈비가 옆으로 열린 상태를 프레이즈 끝까지 유지하면 음량이 저절로 고르게 됩니다',
+      short: '[오]로 공기를 일정하게, 성대는 살짝 모아 광대에 / 발바닥 세 점·골반을 세우고 갈비를 옆으로 열어 끝까지 버티기',
+    };
+  }
+  if (score != null && score < 70) {
+    return {
+      key: 'mid', tone: 'soft', tag: '지지 유지',
+      phon: '지지는 살아 있어요 → 모음 형태를 유지하며 성대를 누르지 말고 공기만 같은 양으로 흘려보내세요',
+      body: '아포지오(갈비 확장)를 놓지 말고, 문장 끝에서 하복부 긴장을 조금만 남겨 마지막 음이 떨어지지 않게 하세요',
+      short: '모음 유지 + 같은 공기량 / 갈비 확장 놓지 않고 문장 끝까지 아랫배 긴장 남기기',
+    };
+  }
+  if (score == null) return null;
+  return {
+    key: 'good', tone: 'good', tag: '지지 안정',
+    phon: '지지·공명 균형이 좋아요 → 지금 모음과 광대 울림을 유지한 채 프레이즈 끝까지 같은 공기량으로 부르세요',
+    body: '갈비 확장·골반 정렬 그대로 두고, 발끝 접지와 무릎 힘만 점검하며 유지하세요' +
+      (style === 'belting' ? ' · 벨팅은 하복부 탄성이 끊기지 않게' : ''),
+    short: '지금 모음·광대 울림 유지 / 갈비 확장·골반 정렬 그대로',
+  };
+}
+
 function alertMetricsText(ev) {
   const ten = AL.tension == null ? (ev.tension ? ev.tension.score : null) : Math.round(AL.tension);
   const parts = [];
@@ -3684,7 +3869,12 @@ function alertCandidate(ev, tenSm) {
 
   /* 카메라 지표는 '자세' 신호라, 과긴장 다음·빠사지오 앞에 둔다 */
   const cam = camAdvice();
+  const rx = supportRx(ev);
 
+  /* 고음·빠사지오에서 지지가 끊기며 목이 대신 버티는 경우 — 신체 균형까지 함께 안내 */
+  if (rx && rx.key === 'high') {
+    return { key: 'pass-support', level: 'hot', badge: '지지 끊김', advice: rx.short };
+  }
   if (sc != null && sc >= (pressOn ? 74 : 78)) {
     return {
       key: 'press', level: 'hot', badge: '과긴장',
@@ -3747,8 +3937,7 @@ function alertCandidate(ev, tenSm) {
     };
   }
   if (ev.support && ev.support.score < 45) {
-    return { key: 'support', level: 'caution', badge: '주의',
-      advice: '호흡이 흔들려요 → 갈비를 옆으로 열어 둔 채 숨을 고르게 내보내 보세요' };
+    return { key: 'support', level: 'caution', badge: '주의', advice: rx && rx.key !== 'good' ? rx.short : '갈비를 옆으로 열어 둔 채 숨을 고르게 내보내 보세요' };
   }
   if (sc == null && (ev.ring == null || !f1f0)) {
     return { key: 'warming', level: 'idle', badge: '듣는 중',
@@ -3814,6 +4003,29 @@ function updateLiveAlert(nowMs) {
   const ev = S.ev;
   const fr = frameAt(S.playhead);
   const voiced = alertVoiceNow() && ev && ev.f0 > 0;
+  const L = S.live;
+  /* 음정이 확정되기 전이라도 소리가 들어오고 있으면 바로 반응한다 */
+  const inputAlive = !!(S.mode === 'live' && L.active && L.inAt
+    && (now - L.inAt) < INPUT_FRESH_MS && L.inDb > INPUT_DB_THRESH);
+
+  if (!voiced && L.deadAudio) {
+    paintAlert({
+      level: 'caution', badge: '입력 없음',
+      state: '마이크는 켜졌는데 소리가 0으로 들어와요',
+      advice: '화면을 한 번 탭하면 오디오를 다시 켭니다 · 그래도 안 되면 마이크를 ꒄ다 다시 켜 주세요',
+    });
+    return;
+  }
+
+  if (!voiced && inputAlive) {
+    const heldAdvice = AL.cur && now - AL.lastVoicedAt < AL_HOLD_MS ? AL.cur.advice : '';
+    paintAlert({
+      level: 'listen', badge: '입력',
+      state: '소리 입력 중 · 음정 잡는 중… · 음량 ' + Math.round(L.inDb) + ' dB',
+      metrics: '', advice: heldAdvice, live: true,
+    });
+    return;
+  }
 
   if (voiced) {
     AL.lastVoicedAt = now;
@@ -3837,6 +4049,8 @@ function updateLiveAlert(nowMs) {
         AL.cur = { ...AL.pendCand, key };
         AL.curAt = now;
         AL.pend = null;
+        const et = alertEventType(cand.key);
+        if (et) logSessionEvent(et, cand);
       }
     } else {
       AL.pend = null;
@@ -3862,8 +4076,14 @@ function updateLiveAlert(nowMs) {
   }
 
   AL.cur = null; AL.pend = null; AL.hz = 0; AL.tension = null;
+  /* 방금 끝난 프레이즈의 끝음 진단을 몇 초간 보여 준다 */
+  const pe = S.live.lastPhraseEnd;
+  if (S.mode === 'live' && pe && now - pe.at < 6000) {
+    paintAlert({ level: 'caution', badge: '끝음', state: pe.text, metrics: '', advice: pe.advice });
+    return;
+  }
   const idleText = S.live.active
-    ? '듣는 중 · 소리를 내면 상태와 조언이 바로 뜹니다'
+    ? '소리 내시면 바로 분석해요 · 지금 음량 ' + Math.round(S.live.inDb) + ' dB (마이크는 켜져 있어요)'
     : S.playing
       ? '재생 중 · 소리가 들리는 동안 상태와 조언을 보여 줍니다'
       : '소리를 내면 지금 상태와 조언이 바로 여기에 뜹니다';
@@ -4211,6 +4431,22 @@ function updateVoicePanels(ev) {
   const ic = $('coachTone');
   if (ic) ic.textContent = c.tone === 'warn' ? '▲' : c.tone === 'good' ? '◆' : '◇';
 
+  /* 호흡 지지 처방 — 음성학 교정 · 몸 밸런스 교정 두 줄 */
+  const rxc = supportRx(ev);
+  const fix = $('coachFix');
+  if (rxc) {
+    txt('cfPhon', rxc.phon);
+    txt('cfBody', rxc.body);
+    if (fix) {
+      fix.classList.remove('warn', 'soft', 'good', 'caution');
+      fix.classList.add(rxc.tone === 'caution' ? 'warn' : rxc.tone === 'warn' ? 'warn' : rxc.tone === 'good' ? 'good' : 'soft');
+    }
+  } else {
+    txt('cfPhon', '소리를 내면 성대·공명 교정이 여기에 나옵니다');
+    txt('cfBody', '아포지오·정렬 교정이 여기에 나옵니다');
+    if (fix) { fix.classList.remove('warn', 'soft', 'good', 'caution'); fix.classList.add('soft'); }
+  }
+
   /* 호흡 지지 · 정렬 */
   const sup = ev.support;
   txt('supScore', sup ? String(sup.score) : '—');
@@ -4297,6 +4533,7 @@ function tongueWord(sh) {
 
 /* ---------------- main loop ---------------- */
 let lastT = 0;
+let meterAt = 0;
 function loop(now) {
   S.loopCount = (S.loopCount || 0) + 1;
   if (!S.freeze) {
@@ -4316,6 +4553,8 @@ function loopFrame(now) {
   S.animT += dt;
 
   if (S.live.active) tickLive(now);
+  if (S.live.active && now - meterAt > 45) { meterAt = now; updateLiveLock(); }
+  if (S.live.active) { phraseEndScan(now); v5Tick(now); }
   if (TR.playing) trTick();
   const an = S.analysis;
   if (an && S.playing) {
@@ -4527,6 +4766,8 @@ function attachEvents() {
   if (micBtn) micBtn.addEventListener('click', () => { startMic(); });
   const laBtn = $('laToggle');
   if (laBtn) laBtn.addEventListener('click', () => setAlertOn(!AL.on));
+  const msBtn = $('btnMsDsp');
+  if (msBtn) msBtn.addEventListener('click', toggleMicDsp);
   const calBtn = $('btnCal');
   if (calBtn) calBtn.addEventListener('click', startCalibration);
   const calReset = $('btnCalReset');
@@ -4611,14 +4852,23 @@ function updateLiveLock() {
   const last = L.frames.length ? L.frames[L.frames.length - 1] : null;
   const fresh = !!(L.active && last && (L.now - last.t) < 0.45);
   const voiced = !!(fresh && last.f0 > 0 && last.conf > 0.4);
+  const nowMs = performance.now();
+  /* 음정 확정 전이라도 소리 크기만으로 입력이 살아 있음을 보여 준다 */
+  const inputAlive = !!(L.active && L.inAt && (nowMs - L.inAt) < INPUT_FRESH_MS && L.inDb > INPUT_DB_THRESH);
   el.classList.toggle('live', voiced);
   el.classList.toggle('armed', !!(L.active && !voiced));
   el.classList.toggle('idle', !L.active);
   if (voiced) {
     const vk = last.vkey && VOWELS[last.vkey];
-    txt('liveLockText', '내 소리 반영 중');
+    txt('liveLockText', window.innerWidth < 430 ? '반영 중' : '내 소리 반영 중');
     txt('liveLockSub', noteLabel(last.f0) + ' · ' + Math.round(last.f0) + 'Hz'
       + (vk ? ' · [' + vk.sym + '] ' + Math.round((last.vconf || 0) * 100) + '%' : ''));
+  } else if (inputAlive) {
+    txt('liveLockText', '소리 입력 중 · 음정 잡는 중');
+    txt('liveLockSub', '음량 ' + Math.round(L.inDb) + ' dB · 계속 부르면 바로 분석합니다');
+  } else if (L.deadAudio) {
+    txt('liveLockText', '마이크 신호 없음');
+    txt('liveLockSub', '화면을 한 번 탭하면 오디오를 다시 켭니다');
   } else if (L.active) {
     txt('liveLockText', '듣는 중 · 대기');
     txt('liveLockSub', '소리를 내면 즉시 반영');
@@ -4630,8 +4880,13 @@ function updateLiveLock() {
   txt('lockFF', lf && lf.f1 > 150 ? 'F1 ' + Math.round(lf.f1) + ' · F2 ' + Math.round(lf.f2) : 'F1 — · F2 —');
   const bar = $('lvlBar');
   if (bar) {
-    const lv = lf ? clamp((20 * Math.log10(Math.max(1e-5, lf.level)) + 50) / 44, 0, 1) : 0;
+    /* -62dB(바닥) ~ -12dB(가득) — 작은 소리도 눈에 보이게 */
+    const db = (L.active && L.inAt && (nowMs - L.inAt) < INPUT_FRESH_MS)
+      ? L.inDb
+      : (lf ? 20 * Math.log10(Math.max(1e-5, lf.level)) : -70);
+    const lv = clamp((db + 62) / 50, 0, 1);
     bar.style.width = (lv * 100).toFixed(0) + '%';
+    bar.classList.toggle('hot', db > -12);
   }
 }
 
@@ -5174,6 +5429,8 @@ function buildLab() {
     ['labTabTrainer', 'labTrainer'],
     ['labTabAB', 'labAB'],
     ['labTabLog', 'labLog'],
+    ['labTabVow5', 'labVow5'],
+    ['labTabSovt', 'labSovt'],
   ];
   for (const [btnId, panelId] of tabs) {
     const b = $(btnId);
@@ -5186,11 +5443,26 @@ function buildLab() {
       }
       if (panelId === 'labTrainer') drawTrainer();
       if (panelId === 'labLog') drawWarmChart(loadWarmLogs().slice(-10));
+      if (panelId === 'labVow5') { if (!$('v5List').children.length) v5Mount(); v5Render(); }
     });
   }
 
   const bp = $('btnPhrase');
   if (bp) bp.addEventListener('click', () => renderPhrase(phraseReport(5), false));
+
+  v5Mount();
+  const v5s = $('v5Start'), v5e = $('v5Stop'), v5c = $('v5Clear');
+  if (v5s) v5s.addEventListener('click', v5Start);
+  if (v5e) v5e.addEventListener('click', v5Stop);
+  if (v5c) v5c.addEventListener('click', () => { v5Reset(); v5Render(true); txt('v5Score', '—'); txt('v5Msg', '지웠습니다 · 한 호흡에 다섯 모음을 이어 불러 주세요.'); });
+  const sv = $('sovtStart'), sr = $('sovtReset');
+  if (sv) sv.addEventListener('click', sovtStart);
+  if (sr) sr.addEventListener('click', sovtReset);
+  const sumClose = $('sumClose'), sumAgain = $('sumAgain');
+  if (sumClose) sumClose.addEventListener('click', hideSessionSummary);
+  if (sumAgain) sumAgain.addEventListener('click', () => { hideSessionSummary(); if (!S.live.active) startMic(); });
+  const sm = $('sumModal');
+  if (sm) sm.addEventListener('click', (e) => { if (e.target === sm) hideSessionSummary(); });
 
   const toolTabs = [
     ['tabBtnSim', 'tabSim'],
@@ -5545,14 +5817,51 @@ function camFpsTick(now) {
   }
 }
 
+function withTimeout(promise, ms, tag) {
+  let timer = 0;
+  return Promise.race([
+    Promise.resolve(promise).then((v) => { clearTimeout(timer); return v; }),
+    new Promise((_, rej) => {
+      timer = setTimeout(() => {
+        const e = new Error('__timeout_' + (tag || ''));
+        e.name = 'TimeoutError';
+        rej(e);
+      }, ms);
+    }),
+  ]);
+}
+
+/* 이 기기에서 WebGL(2)을 쓸 수 있는지 — GPU delegate 시도 여부를 먼저 판단 */
+function camGpuOk() {
+  try {
+    const c = document.createElement('canvas');
+    return !!(c.getContext('webgl2') || c.getContext('webgl') || c.getContext('experimental-webgl'));
+  } catch (e) { return false; }
+}
+
+/* 얼굴 모델을 못 불러온 이유를 짧고 명확하게 */
+function camModelCause(e) {
+  const msg = String((e && e.message) || e || '');
+  const name = (e && e.name) || '';
+  if (name === 'TimeoutError' || msg.indexOf('__timeout') === 0) return '응답이 없어 멈췄어요(시간 초과) · 네트워크를 확인해 주세요';
+  if (/WebGL|GL_|gl context|context lost/i.test(msg) || !camGpuOk()) return '이 기기에서 WebGL을 쓰지 못해요';
+  if (/fetch|network|Failed to load|Load failed|import/i.test(msg)) return '모델 파일을 내려받지 못했어요(네트워크 차단)';
+  if (/wasm/i.test(msg)) return 'WASM 실행 파일을 불러오지 못했어요';
+  return '모듈 로드 실패(' + (name || 'Error') + ')';
+}
+
 async function camLoadModel() {
   if (CAM.model === 'loading' || CAM.model === 'ready') return CAM.model;
   CAM.model = 'loading';
   camPaint();
+  const gpu = camGpuOk();
+  CAM.modelGpu = gpu;
   try {
-    if (!window.__vtVision) window.__vtVision = await import(/* webpackIgnore: true */ MP_MODULE);
+    if (!window.__vtVision) {
+      window.__vtVision = await withTimeout(import(/* webpackIgnore: true */ MP_MODULE), 15000, 'module');
+    }
     const vision = window.__vtVision;
-    const files = await vision.FilesetResolver.forVisionTasks(MP_WASM);
+    const files = await withTimeout(vision.FilesetResolver.forVisionTasks(MP_WASM), 15000, 'wasm');
     const mk = (delegate) => ({
       baseOptions: { modelAssetPath: MP_MODEL, delegate },
       runningMode: 'VIDEO',
@@ -5560,60 +5869,169 @@ async function camLoadModel() {
       outputFaceBlendshapes: false,
       outputFacialTransformationMatrixes: false,
     });
-    try {
-      CAM.lm = await vision.FaceLandmarker.createFromOptions(files, mk('GPU'));
-    } catch (e) {
-      CAM.lm = await vision.FaceLandmarker.createFromOptions(files, mk('CPU'));
+    let gpuErr = null;
+    /* Android WebView에서 GPU delegate가 끝없이 기다리거나 프로세스를 죽이는 경우가 있어
+       4초 안에 안 오면 버리고 CPU로 간다. 늦게 만들어진 모델은 바로 닫아 메모리를 돌려 준다. */
+    if (gpu) {
+      const gpuP = Promise.resolve().then(() => vision.FaceLandmarker.createFromOptions(files, mk('GPU')));
+      gpuP.then((m) => { if (CAM.lm !== m) { try { m.close(); } catch (err) { /* ignore */ } } })
+        .catch(() => { /* 실패는 아래 await에서 처리 */ });
+      try {
+        CAM.lm = await withTimeout(gpuP, 4000, 'gpu');
+      } catch (e) {
+        gpuErr = e;
+        CAM.lm = null;
+      }
     }
+    if (!CAM.lm) CAM.lm = await withTimeout(vision.FaceLandmarker.createFromOptions(files, mk('CPU')), 25000, 'cpu');
     CAM.model = 'ready';
-    camNote('얼굴 인식 준비 완료 · 정면을 바라보고 편하게 불러 주세요');
+    CAM.modelErr = null;
+    camNote('얼굴 인식 준비 완료'
+      + (gpu ? '' : ' · 이 기기는 WebGL이 없어 CPU로 처리해요(조금 느릴 수 있어요)')
+      + (gpuErr && CAM.lm ? ' · GPU 초기화가 4초를 넘겨 CPU로 바꿨어요(처리가 조금 느릴 수 있어요)' : '')
+      + ' · 정면을 바라보고 편하게 불러 주세요');
   } catch (e) {
     CAM.model = 'error';
-    CAM.modelErr = String((e && e.message) || e);
-    camNote('얼굴 인식 모듈을 불러오지 못했어요 · 영상만 보여 드립니다 (네트워크 확인)', true);
+    CAM.modelErr = String((e && e.message) || e) + ' / ' + ((e && e.name) || 'Error');
+    camNote('얼굴 인식 모듈을 불러오지 못했어요 · ' + camModelCause(e) + ' · 카메라 영상만 보여 드립니다', true);
   }
   camPaint();
   return CAM.model;
+}
+
+/* 카메라를 여는 제약 — 기기가 거절하면 아래 순서로 점점 단순하게 재시도한다.
+   OverconstrainedError나 기기별 제약 오류만으로 바로 포기하지 않는다. */
+const CAM_TRIES = [
+  { tag: '전면 640×480', video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } } },
+  { tag: '전면 기본', video: { facingMode: 'user' } },
+  { tag: '기본 카메라', video: true },
+];
+
+/* 권한 거부는 제약을 바꿔도 풀리지 않으므로 그 경우만 즉시 중단한다 */
+function camPermBlocked(name) {
+  return name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError';
+}
+
+async function camOpenStream() {
+  const errs = [];
+  for (let i = 0; i < CAM_TRIES.length; i++) {
+    const t = CAM_TRIES[i];
+    try {
+      const stream = await Promise.race([
+        navigator.mediaDevices.getUserMedia({ video: t.video, audio: false }),
+        new Promise((_, rej) => setTimeout(() => {
+          const e = new Error('__timeout');
+          e.name = 'TimeoutError';
+          rej(e);
+        }, i === 0 ? 9000 : 7000)),
+      ]);
+      CAM.attempts = (CAM.attempts || []);
+      CAM.attempts.push({ step: i, tag: t.tag, ok: true });
+      return { stream, step: i, tag: t.tag };
+    } catch (err) {
+      const name = (err && err.name) || 'Error';
+      CAM.attempts = (CAM.attempts || []);
+      CAM.attempts.push({ step: i, tag: t.tag, ok: false, err: name });
+      errs.push(name);
+      if (camPermBlocked(name)) throw err;
+      /* 마지막 시도까지 실패하면 마지막 원인을 올린다 */
+      if (i === CAM_TRIES.length - 1) {
+        const e = new Error(name + ': ' + errs.join(', '));
+        e.name = name;
+        throw e;
+      }
+    }
+  }
+  const e = new Error('카메라를 열지 못했어요');
+  e.name = 'AllFailed';
+  throw e;
+}
+
+function camFailText(name) {
+  if (camPermBlocked(name)) {
+    if (window.AndroidShell && window.AndroidShell.openAppSettings) {
+      return '카메라 권한이 꺼져 있어요 · 아래 [앱 설정에서 권한 켜기]를 누르거나 설정 > 앱 > 성대·발성 랩 > 권한 > 카메라를 허용해 주세요 (' + name + ')';
+    }
+    return '카메라 권한이 꺼져 있어요 · 주소창의 카메라 아이콘(또는 설정 > 사이트 설정 > 카메라)에서 허용한 뒤 다시 눌러 주세요 (' + name + ')';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return '카메라를 찾지 못했어요 · 이 기기에 카메라가 있는지 확인해 주세요 (' + name + ')';
+  if (name === 'NotReadableError' || name === 'TrackStartError') return '카메라가 다른 앱에서 쓰이고 있어요 · 그 앱을 닫고 다시 눌러 주세요 (' + name + ')';
+  if (name === 'OverconstrainedError') return '카메라 설정이 이 기기와 맞지 않아요 · 가장 단순한 설정으로도 열리지 않았습니다 (' + name + ')';
+  if (name === 'TimeoutError') return '카메라가 9초 안에 응답하지 않았어요 · 잠시 뒤 다시 눌러 주세요 (' + name + ')';
+  return '카메라를 열지 못했어요 · 잠시 뒤 다시 시도해 주세요 (' + name + ')';
+}
+
+/* 카메라 자리에서 바로 누를 수 있는 복구 버튼 */
+function camFixButton(kind) {
+  const b = $('btnCamFix');
+  if (!b) return;
+  if (!kind) { b.hidden = true; b.onclick = null; return; }
+  b.hidden = false;
+  if (kind === 'settings') {
+    b.textContent = '📱 앱 설정에서 권한 켜기';
+    b.onclick = (e) => {
+      e.preventDefault();
+      const s = window.AndroidShell;
+      if (s && typeof s.openAppSettings === 'function') s.openAppSettings();
+      else if (s && typeof s.requestPermissions === 'function') s.requestPermissions();
+    };
+  } else if (kind === 'permission') {
+    b.textContent = window.AndroidShell ? '🔓 카메라 권한 요청' : '🔓 카메라 권한 다시 요청';
+    b.onclick = (e) => {
+      e.preventDefault();
+      const s = window.AndroidShell;
+      if (s && typeof s.requestPermissions === 'function') s.requestPermissions();
+      setTimeout(() => { if (!CAM.on) camStart(); }, 1600);
+    };
+  } else {
+    b.textContent = '🔄 카메라 다시 시도';
+    b.onclick = (e) => { e.preventDefault(); camStart(); };
+  }
 }
 
 async function camStart() {
   if (CAM.on || CAM.status === 'starting') return;
   const md = navigator.mediaDevices;
   if (!md || typeof md.getUserMedia !== 'function') {
-    CAM.status = 'unsupported';
-    camNote(inEmbeddedFrame() ? '이 화면에서는 카메라가 막혀 있어요 · 웹 링크로 열면 쓸 수 있습니다' : '이 브라우저에서는 카메라를 열 수 없습니다', true);
+    CAM.status = inEmbeddedFrame() ? 'blocked' : 'unsupported';
+    camNote(inEmbeddedFrame()
+      ? '미니앱 안에서는 카메라가 제한돼요 · 아래 [웹에서 카메라·마이크 열기]로 열면 바로 쓸 수 있습니다'
+      : '이 브라우저에서는 카메라를 열 수 없습니다', true);
+    camFixButton(null);
     camPaint();
     return;
   }
   CAM.status = 'starting';
   camNote('카메라를 여는 중…');
+  camFixButton(null);
+  CAM.attempts = [];
   camPaint();
-  let stream = null;
+  let opened = null;
   try {
-    stream = await Promise.race([
-      md.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } },
-        audio: false,
-      }),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('__timeout')), 9000)),
-    ]);
+    opened = await camOpenStream();
   } catch (err) {
-    const name = (err && err.name) || '';
-    const timeout = err && err.message === '__timeout';
-    if (name === 'NotAllowedError' || name === 'SecurityError') {
-      CAM.status = 'denied';
-      camNote(inEmbeddedFrame() ? '미니앱 화면에서는 카메라가 막혀 있어요 · 웹 링크로 열면 쓸 수 있습니다' : '카메라 권한이 꺼져 있어요 · 주소창 옆 자물쇠에서 허용해 주세요', true);
-    } else if (name === 'NotFoundError' || name === 'NotReadableError' || name === 'NotSupportedError' || timeout) {
-      CAM.status = 'notfound';
-      camNote('카메라를 찾지 못했어요 · 다른 앱이 쓰고 있으면 닫고 다시 시도해 주세요', true);
+    const name = (err && err.name) || 'Error';
+    if (inEmbeddedFrame() || camPermBlocked(name)) CAM.status = inEmbeddedFrame() ? 'blocked' : 'denied';
+    else if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'NotReadableError') CAM.status = 'notfound';
+    else CAM.status = 'fail';
+    camNote(camFailText(name), true);
+    if (camPermBlocked(name)) {
+      const permanent = !!(window.AndroidShell && window.AndroidShell.cameraPermanentlyDenied
+        && window.AndroidShell.cameraPermanentlyDenied());
+      camFixButton(permanent ? 'settings' : 'permission');
     } else {
-      CAM.status = 'fail';
-      camNote('카메라를 열지 못했어요 · 잠시 뒤 다시 시도해 주세요', true);
+      camFixButton('retry');
     }
     camPaint();
     return;
   }
+  const stream = opened.stream;
   CAM.stream = stream;
+  CAM.constraintTag = opened.tag;
+  CAM.trackErr = null;
+  try {
+    stream.getVideoTracks().forEach((t) => { t.onended = () => { if (CAM.stream === stream) camStop(); }; });
+  } catch (e) { /* ignore */ }
   const v = $('camVideo');
   if (!v) return;
   try { v.srcObject = stream; await v.play(); } catch (e) { /* 자동재생은 mute라 막히지 않는다 */ }
@@ -5626,8 +6044,10 @@ async function camStart() {
   CAM.refKind = CAM.baseline ? 'saved' : 'none';
   for (const k of ['cheek', 'mouth', 'pitch']) { CAM.flag[k] = false; CAM.flagAt[k] = 0; }
   CAM.delta = null;
+  camFixButton(null);
   camPaint();
-  camNote(CAM.baseline ? '내 기준점과 비교 중 · 카메라 거리와 상관없이 같은 비율로 잽니다' : '2초 기준점을 저장하면 내 몸에 맞춰 비교합니다');
+  const base = CAM.baseline ? '내 기준점과 비교 중 · 카메라 거리와 상관없이 같은 비율로 잽니다' : '2초 기준점을 저장하면 내 몸에 맞춰 비교합니다';
+  camNote(opened.step === 0 ? base : base + ' · 이 기기는 ' + opened.tag + ' 설정으로 열었어요');
   camLoop(performance.now());
   clearInterval(CAM.drawTimer);
   CAM.drawTimer = setInterval(() => { if (CAM.on) { try { camDraw(); } catch (e) { /* ignore */ } } }, 66);
@@ -5784,7 +6204,7 @@ function camAdvice() {
   if (held('pitch')) {
     return {
       key: 'cam-pitch', level: d.pitchDelta >= 13 ? 'hot' : 'caution', badge: '고개·턱',
-      advice: '고개가 +' + Math.round(d.pitchDelta) + '° 들렸어요 → 정수리 세우고 시선은 정면',
+      advice: '고개가 +' + Math.round(d.pitchDelta) + '° 들렸어요 → 턱을 살짝 당겨 정수리로 세우고, 갈비를 연 채 횡격막으로 받치며 광대(윗볼)를 열어 넘기세요',
     };
   }
   if (held('mouth')) {
@@ -6093,7 +6513,7 @@ function updateStudio(ev) {
 }
 
 /* ---------- 5. 버전 · 업데이트 ---------- */
-const VER = { web: '4.2.0', apk: '', latest: null, busy: false };
+const VER = { web: '4.3.0', apk: '', latest: null, busy: false };
 
 function verParts(v) {
   return String(v || '0').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
@@ -6166,7 +6586,16 @@ async function verCheck(manual) {
   VER.busy = false;
   if (apkNew && manual) {
     updToast('새 앱 v' + j.apkVersion + '이 있어요 · 내려받기를 엽니다');
-    setTimeout(() => { location.href = j.apkUrl; }, 700);
+    setTimeout(() => {
+      /* 미니앱에서는 스크립트 이동이 막히므로 <a href>를 눌러 연다 */
+      const a = document.createElement('a');
+      a.href = j.apkUrl;
+      a.rel = 'noopener';
+      a.target = '_blank';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }, 700);
   } else if (webNew && manual) {
     updToast('새 웹 v' + j.webVersion + ' · 새로고침합니다');
     setTimeout(() => verReload(), 650);
@@ -6180,10 +6609,12 @@ async function verCheck(manual) {
   return j;
 }
 function verReload() {
-  const q = new URLSearchParams(location.search);
-  q.set('v', String(Date.now()));
-  if (VER.apk) q.set('apk', VER.apk);
-  location.replace(location.pathname + '?' + q.toString());
+  /* 앱 버전 표시는 localStorage(vtl.apkVersion)에 남아 있으므로 그냥 새로고침한다
+     (스크립트로 주소를 바꾸는 방식은 미니앱에서 막힌다). */
+  if (VER.apk) {
+    try { localStorage.setItem('vtl.apkVersion', VER.apk); } catch (e) { /* ignore */ }
+  }
+  location.reload();
 }
 
 
@@ -7217,6 +7648,372 @@ function studioHooks() {
 }
 
 
+/* ============================================================
+   v4.3 실전 트레이너
+   ① 프레이즈 끝음 진단  ② 5모음 균일화  ③ SOVT 비교  ④ 연습 1장 요약
+   ============================================================ */
+const VOW_ORDER = ['i', 'e', 'a', 'o', 'u'];
+const VOW5 = { on: false, last: 0, buckets: null, result: null };
+const SOVT = { phase: 0, t0: 0, a1: null, a2: null, timer: 0 };
+const SESSION_TYPES = {
+  head: '고개 들림', end: '프레이즈 끝 지지 하락', tension: '목 텐션 상승',
+  ring: '광대 울림 약함', cheek: '광대 처짐', mouth: '입 가로 퍼짐', breath: '공기 샘',
+};
+
+/* ---------- ① 프레이즈 끝음(숨 풀림·피치 쳐짐) 진단 ---------- */
+function windowMetrics(arr) {
+  if (!arr || arr.length < 3) return null;
+  const levels = arr.map((f) => f.level);
+  const mean = levels.reduce((s, x) => s + x, 0) / levels.length;
+  const cv = mean > 0 ? std(levels) / mean : 0;
+  const f0s = arr.map((f) => f.f0);
+  const mid = median(f0s);
+  const rough = median(f0s.map((f) => Math.abs(1200 * Math.log2(f / (mid || f)))));
+  return { score: Math.round(100 * clamp(1 - (cv - 0.08) / 0.30, 0, 1)), cv, rough };
+}
+
+function phraseEndScan(nowMs) {
+  const L = S.live;
+  if (!L.active || !L.frames.length) return;
+  const last = L.frames[L.frames.length - 1];
+  const vis = last.f0 > 0 && last.conf > 0.42;
+  if (vis) {
+    if (!L.runStart) L.runStart = last.t;
+    L.runEnd = last.t;
+    return;
+  }
+  if (!L.runStart) return;
+  const dur = L.runEnd - L.runStart;
+  if (dur < 1.5 || L.now - L.runEnd < 0.25) return;
+  const end = L.runEnd;
+  const start = Math.max(L.runStart, end - 1.25);
+  const win = L.frames.filter((f) => f.t >= start && f.t <= end && f.f0 > 0);
+  L.runStart = 0;
+  if (win.length < 6) return;
+  const q = Math.max(2, Math.floor(win.length / 3));
+  const head = win.slice(0, q);
+  const tail = win.slice(win.length - q);
+  const f0a = median(head.map((f) => f.f0));
+  const f0b = median(tail.map((f) => f.f0));
+  if (!(f0a > 0) || !(f0b > 0)) return;
+  const drift = 1200 * Math.log2(f0b / f0a);
+  const ma = windowMetrics(head), mb = windowMetrics(tail);
+  const ta = tensionOf(head, {}), tb = tensionOf(tail, {});
+  const faceOk = CAM.on && performance.now() - CAM.faceAt < camFreshMs();
+  const headUp = !!(faceOk && CAM.flag.pitch);
+  const bits = [];
+  if (drift <= -15) bits.push('음정 ' + Math.round(drift) + '¢ 쳐짐');
+  if (ma && mb && mb.score <= ma.score - 12) bits.push('지지 ' + ma.score + '→' + mb.score + '점');
+  if (headUp) bits.push('고개 들림');
+  if (ta && tb && tb.score >= ta.score + 8) bits.push('텐션 ' + Math.round(ta.score) + '→' + Math.round(tb.score));
+  /* 한 신호만으로는 끝음 판정을 하지 않는다: 음정 쳐짐(-15¢)이거나 두 가지가 함께 무너져야 */
+  if (!bits.length || (drift > -15 && bits.length < 2)) return;
+  L.lastPhraseEnd = {
+    at: performance.now(), t: end, dur, drift, bits,
+    note: f0b > 0 ? noteLabel(f0b) : '',
+    text: '끝음에서 아포지오 버팀이 풀렸어요 · ' + bits.join(' · '),
+    advice: '마지막 음 전에 숨을 다 내보내지 말고, 갈비를 옆으로 연 채 아랫배로 천천히 버티며 음을 줄이세요',
+  };
+  logSessionEvent('end', { advice: L.lastPhraseEnd.text }, L.lastPhraseEnd.note);
+}
+
+/* ---------- 세션 이벤트 기록 (요약용) ---------- */
+function logSessionEvent(type, cand, noteOverride) {
+  if (!S.session) S.session = { events: [] };
+  const note = noteOverride || (AL.hz > 0 ? noteLabel(AL.hz) : '');
+  const ev = S.session.events;
+  const prev = ev[ev.length - 1];
+  if (prev && prev.type === type && prev.note === note && performance.now() - prev.at < 900) return;
+  ev.push({ type, note, hz: AL.hz, at: performance.now(), text: (cand && cand.advice) || '' });
+  if (ev.length > 240) ev.shift();
+}
+function alertEventType(key) {
+  if (key === 'cam-pitch') return 'head';
+  if (key === 'cam-cheek') return 'cheek';
+  if (key === 'cam-mouth') return 'mouth';
+  if (key === 'pass-support' || key === 'support') return 'end';
+  if (key === 'press' || key === 'tighten') return 'tension';
+  if (key === 'breathy') return 'breath';
+  if (key === 'ring' || key === 'pass-ring1' || key === 'pass-ring2') return 'ring';
+  return null;
+}
+
+/* ---------- ② 5모음 균일화 ---------- */
+function v5Reset() {
+  VOW5.buckets = { i: [], e: [], a: [], o: [], u: [] };
+  VOW5.result = null;
+  VOW5.last = 0;
+}
+function v5Mount() {
+  const list = $('v5List');
+  if (!list) return;
+  list.innerHTML = VOW_ORDER.map((k) => {
+    const v = VOWELS[k];
+    return '<li data-v="' + k + '"><b>' + v.sym + ' ' + v.kr + '</b><i><em></em></i><span>—</span></li>';
+  }).join('');
+  v5Reset();
+}
+function v5Start() {
+  if (!S.live.active) startMic();
+  v5Reset();
+  VOW5.on = true;
+  const st = $('v5Start'), sp = $('v5Stop');
+  if (st) st.disabled = true;
+  if (sp) sp.disabled = false;
+  txt('v5Score', '측정 중…');
+  txt('v5Msg', '한 호흡으로 [이 → 에 → 아 → 오 → 우]를 이어 불러 주세요. 모음이 바뀔 때마다 자동으로 잡습니다.');
+  v5Render();
+}
+function v5Stop() {
+  VOW5.on = false;
+  const st = $('v5Start'), sp = $('v5Stop');
+  if (st) st.disabled = false;
+  if (sp) sp.disabled = true;
+  v5Render(true);
+}
+function v5Tick(now) {
+  if (!VOW5.on) return;
+  if (now - VOW5.last < 150) return;
+  VOW5.last = now;
+  const L = S.live;
+  if (!L.active || !L.frames.length) return;
+  const f = L.frames[L.frames.length - 1];
+  if (!f || !(f.f0 > 0) || !f.vkey || !VOW5.buckets[f.vkey]) return;
+  if (L.now - f.t > 0.5) return;
+  const faceOk = CAM.on && CAM.sm && performance.now() - CAM.faceAt < camFreshMs();
+  VOW5.buckets[f.vkey].push({
+    ring: f.ring != null && isFinite(f.ring) ? f.ring : null,
+    mouth: faceOk ? CAM.sm.mouthRatio : null,
+  });
+  v5Render();
+}
+function v5Render(final) {
+  const list = $('v5List');
+  if (!list || !VOW5.buckets) return;
+  const ringM = {}, mouthM = {};
+  for (const k of VOW_ORDER) {
+    const b = VOW5.buckets[k];
+    const rs = b.map((r) => r.ring).filter((v) => v != null);
+    const ms = b.map((r) => r.mouth).filter((v) => v != null);
+    ringM[k] = rs.length >= 3 ? median(rs) : null;
+    mouthM[k] = ms.length >= 3 ? median(ms) : null;
+  }
+  const ringVals = VOW_ORDER.map((k) => ringM[k]).filter((v) => v != null);
+  const mouthVals = VOW_ORDER.map((k) => mouthM[k]).filter((v) => v != null);
+  let score = null;
+  if (ringVals.length >= 3) {
+    const spread = Math.max.apply(null, ringVals) - Math.min.apply(null, ringVals);
+    score = clamp(100 - spread * 8, 0, 100);
+    if (mouthVals.length >= 3) {
+      const mSpread = Math.max.apply(null, mouthVals) - Math.min.apply(null, mouthVals);
+      score = clamp(score - mSpread * 55, 0, 100);
+    }
+    score = Math.round(score);
+  }
+  let weak = null;
+  for (const k of VOW_ORDER) {
+    if (ringM[k] == null) continue;
+    if (!weak || ringM[k] < ringM[weak]) weak = k;
+  }
+  for (const li of list.querySelectorAll('li')) {
+    const k = li.dataset.v;
+    const v = ringM[k];
+    const bar = li.querySelector('em');
+    const lab = li.querySelector('span');
+    if (bar) bar.style.width = v == null ? '0%' : (clamp((v + 18) / 18, 0, 1) * 100).toFixed(0) + '%';
+    if (lab) lab.textContent = v == null ? (VOW5.on ? '…' : '—') : (v >= 0 ? '+' : '') + v.toFixed(1) + 'dB';
+    li.classList.toggle('weak', !!weak && k === weak && ringVals.length >= 3);
+  }
+  txt('v5Score', score == null ? (VOW5.on ? '측정 중…' : '—') : score + '점' + (score >= 75 ? ' · 균일' : score >= 55 ? ' · 보통' : ' · 흔들림'));
+  if (final || score != null) {
+    if (score == null) {
+      txt('v5Msg', '유효 발성이 적어요 · 마이크를 켜고 한 호흡에 다섯 모음을 이어 불러 주세요.');
+    } else {
+      const wv = weak ? VOWELS[weak] : null;
+      const mv = Math.max.apply(null, ringVals) - Math.min.apply(null, ringVals);
+      txt('v5Msg', (wv && mv > 2.5 ? '가장 흔들린 모음은 [' + wv.sym + ' ' + wv.kr + '] · ' : '')
+        + '광대 링 편차 ' + mv.toFixed(1) + 'dB · '
+        + (mv > 4.5 ? '입 모양을 조금 더 고정하고 허밍으로 공명 위치를 먼저 잡아 보세요'
+          : mv > 2.5 ? '거의 고르게 유지됐어요 · 흔들린 모음만 허밍으로 한 번 더 확인해 보세요'
+            : '다섯 모음 공명이 고르게 유지됐습니다'));
+    }
+  }
+}
+
+/* ---------- ③ SOVT 비교 ---------- */
+function sovtMetrics(t0, t1) {
+  const L = S.live;
+  const win = L.frames.filter((f) => f.t >= t0 && f.t <= t1 && f.f0 > 0);
+  if (win.length < 6) return null;
+  const ten = tensionOf(win, {});
+  const sup = supportOf(win);
+  const hs = win.map((f) => f.h1h2).filter((v) => v != null);
+  const rs = win.map((f) => f.ring).filter((v) => v != null && isFinite(v));
+  return {
+    tension: ten ? ten.score : null,
+    support: sup ? sup.score : null,
+    h1h2: hs.length >= 3 ? median(hs) : null,
+    ring: rs.length >= 3 ? median(rs) : null,
+    n: win.length,
+  };
+}
+function sovtStepText(s) { txt('sovtStep', s); }
+function sovtMark(step) {
+  for (const i of [1, 2, 3]) {
+    const li = $('sovtS' + i);
+    if (!li) continue;
+    li.classList.toggle('on', i === step);
+    li.classList.toggle('done', step === 0 ? true : i < step);
+  }
+}
+function sovtStart() {
+  if (SOVT.phase) { sovtReset(); return; }
+  if (!S.live.active) startMic();
+  SOVT.phase = 1;
+  SOVT.t0 = S.live.now;
+  SOVT.a1 = null; SOVT.a2 = null;
+  if (SOVT.timer) clearInterval(SOVT.timer);
+  SOVT.timer = setInterval(sovtTick, 250);
+  sovtStepText('① [아] 3초 측정 중…');
+  for (const id of ['sovtV1', 'sovtV2', 'sovtV3']) txt(id, '—');
+  txt('sovtDelta', '측정 중…');
+  sovtMark(1);
+}
+function sovtReset() {
+  if (SOVT.timer) clearInterval(SOVT.timer);
+  SOVT.timer = 0; SOVT.phase = 0; SOVT.a1 = null; SOVT.a2 = null;
+  sovtStepText('대기');
+  sovtMark(0);
+  for (const id of ['sovtV1', 'sovtV2', 'sovtV3']) txt(id, '—');
+  txt('sovtDelta', '① → ③ 변화가 여기에 나옵니다.');
+}
+function sovtFmt(m) {
+  if (!m) return '—';
+  return '텐션 ' + (m.tension == null ? '—' : m.tension) + ' · 지지 ' + (m.support == null ? '—' : m.support);
+}
+function sovtTick() {
+  const L = S.live;
+  if (!L.active) {
+    if (SOVT.timer) clearInterval(SOVT.timer);
+    SOVT.timer = 0; SOVT.phase = 0;
+    sovtStepText('마이크가 꺼졌어요');
+    return;
+  }
+  const el = Math.max(0, L.now - SOVT.t0);
+  if (SOVT.phase === 1) {
+    sovtStepText('① [아] ' + Math.max(0, 3 - el).toFixed(1) + '초');
+    txt('sovtV1', sovtFmt(sovtMetrics(SOVT.t0, L.now)));
+    if (el >= 3) {
+      SOVT.a1 = sovtMetrics(SOVT.t0, L.now);
+      SOVT.phase = 2; SOVT.t0 = L.now;
+      sovtMark(2);
+    }
+  } else if (SOVT.phase === 2) {
+    const left = Math.max(0, 10 - el);
+    sovtStepText('② 립트릴·허밍 ' + left.toFixed(0) + '초');
+    txt('sovtV2', left > 0 ? left.toFixed(0) + '초 남음' : '완료');
+    if (el >= 10) {
+      SOVT.phase = 3; SOVT.t0 = L.now;
+      sovtMark(3);
+    }
+  } else if (SOVT.phase === 3) {
+    sovtStepText('③ 다시 [아] ' + Math.max(0, 3 - el).toFixed(1) + '초');
+    txt('sovtV3', sovtFmt(sovtMetrics(SOVT.t0, L.now)));
+    if (el >= 3) {
+      SOVT.a2 = sovtMetrics(SOVT.t0, L.now);
+      sovtFinish();
+    }
+  }
+}
+function sovtFinish() {
+  if (SOVT.timer) clearInterval(SOVT.timer);
+  SOVT.timer = 0; SOVT.phase = 0;
+  sovtStepText('비교 완료');
+  sovtMark(0);
+  const a = SOVT.a1, b = SOVT.a2;
+  const box = $('sovtDelta');
+  if (!a || !b || !box) { txt('sovtDelta', '두 번의 [아] 측정이 모두 필요합니다 · 다시 시도해 주세요.'); return; }
+  const bits = [];
+  if (a.tension != null && b.tension != null) bits.push('목 텐션 ' + (b.tension - a.tension > 0 ? '+' : '') + Math.round(b.tension - a.tension) + '점');
+  if (a.support != null && b.support != null) bits.push('지지 ' + (b.support - a.support > 0 ? '+' : '') + Math.round(b.support - a.support) + '점');
+  if (a.ring != null && b.ring != null) bits.push('광대 링 ' + (b.ring - a.ring > 0 ? '+' : '') + (b.ring - a.ring).toFixed(1) + 'dB');
+  if (a.h1h2 != null && b.h1h2 != null) bits.push('H1−H2 ' + (b.h1h2 - a.h1h2 > 0 ? '+' : '') + (b.h1h2 - a.h1h2).toFixed(1) + 'dB');
+  const tDelta = a.tension != null && b.tension != null ? b.tension - a.tension : null;
+  const better = tDelta == null ? null : tDelta <= -2 ? true : tDelta >= 2 ? false : null;
+  box.innerHTML = '<b>① → ③</b> ' + (bits.join(' · ') || '—')
+    + '<br><span class="' + (better === true ? 'up' : better === false ? 'down' : '') + '">'
+    + (better === true ? '좋아졌어요 · 이 상태를 기억하고 바로 [아]로 다시 확인하세요'
+      : better === false ? '아직 목이 조여 있어요 · 립트릴을 10초 한 번 더 하고 다시 측정해 보세요'
+        : '텐션 변화는 거의 없었어요 · 허밍으로 광대 위치를 먼저 잡은 뒤 한 번 더 재 보세요') + '</span>';
+}
+
+/* ---------- ④ 연습 1장 요약 ---------- */
+function maybeSessionSummary() {
+  const L = S.live;
+  const vis = L.frames.filter((f) => f.f0 > 0 && f.conf > 0.42);
+  if (!vis.length) return;
+  const dur = vis[vis.length - 1].t - vis[0].t;
+  if (dur < 5) return;
+  showSessionSummary(dur);
+}
+function sessionPrescription(type) {
+  const map = {
+    head: '고음에서 고개가 들리는 순간부터 잡기 — 거울을 정면에 두고 턱을 살짝 당긴 채, 갈비를 연 아포지오로 받치며 [아] 4박을 3번 불러 보세요.',
+    end: '프레이즈 끝 1초를 버티기 — [오]로 4박 길게 부르고, 마지막 음에서 갈비가 접히지 않는지 손으로 확인하며 끝까지 버텨 보세요.',
+    tension: '목 텐션 낮추기 — 립트릴 [브르르] 10초 → [아] 3초를 3번 반복하고, 텐션 수치가 60 아래로 내려오는지 보세요.',
+    ring: '광대 공명 올리기 — [이]→[에]→[아]로 옮기며 2.5–3.5kHz 링이 0dB 근처로 유지되는지 확인하세요.',
+    cheek: '윗볼 유지 — 웃는 입꼬리로 광대를 올린 채 [미] 3초를 반복하고 카메라 수치가 -10% 안쪽인지 보세요.',
+    mouth: '입 세로 공간 만들기 — 거울로 입이 가로로 퍼지지 않는지 보며 [오]와 [아]를 번갈아 4박씩 불러 보세요.',
+    breath: '공기 양 줄이기 — [우]로 성대를 가볍게 모아 4박, 숨소리가 새지 않는 지점을 찾아 보세요.',
+  };
+  return map[type] || '오늘 가장 안정적이었던 구간을 3번 반복해 몸에 기억시키고, 그 위에 한 음씩 올려 보세요.';
+}
+function showSessionSummary(dur) {
+  const body = $('sumBody');
+  const modal = $('sumModal');
+  if (!body || !modal) return;
+  const events = (S.session && S.session.events) || [];
+  const byNote = {};
+  for (const e of events) {
+    const note = e.note || '중간 구간';
+    const g = byNote[note] || (byNote[note] = { note, types: {}, count: 0 });
+    g.types[e.type] = (g.types[e.type] || 0) + 1;
+    g.count++;
+  }
+  const groups = Object.keys(byNote).map((k) => byNote[k]).sort((a, b) => b.count - a.count).slice(0, 2);
+  const html = [];
+  html.push('<div class="sum-item"><b>이번 연습 · 유효 발성 ' + dur.toFixed(1) + '초</b>'
+    + '<span class="why">' + (events.length ? '기록된 신호 ' + events.length + '개' : '흔들린 신호 없이 안정적으로 지나갔어요') + '</span></div>');
+  let topType = null;
+  for (const g of groups) {
+    const parts = [];
+    let maxType = null, maxN = 0;
+    for (const t in g.types) {
+      parts.push(SESSION_TYPES[t] + ' ' + g.types[t] + '회');
+      if (g.types[t] > maxN) { maxN = g.types[t]; maxType = t; }
+    }
+    if (!topType) topType = maxType;
+    const why = maxType === 'head' ? '고개가 들리면 후두가 눌려 지지가 목으로 옮겨 갑니다'
+      : maxType === 'end' ? '프레이즈 끝에서 갈비 확장이 먼저 풀리면 음정이 아래로 쳐집니다'
+        : maxType === 'tension' ? '목으로 버티면 성대 접촉이 과해져 링이 깨집니다'
+          : maxType === 'ring' ? '2.5–3.5kHz 광대 울림이 약해 소리가 퍼집니다'
+            : '자세가 무너지면 공명 위치도 같이 흔들립니다';
+    html.push('<div class="sum-item"><b>' + g.note + ' 구간 · ' + parts.join(' · ') + '</b>'
+      + '<span class="why">' + why + '</span></div>');
+  }
+  if (!groups.length) {
+    html.push('<div class="sum-item"><b>눈에 띄는 문제 패턴이 없어요</b><span class="why">같은 조건으로 한 단계 높은 음역에서 한 번 더 확인해 보세요.</span></div>');
+  }
+  html.push('<div class="sum-rx">내일 먼저: ' + sessionPrescription(topType) + '</div>');
+  body.innerHTML = html.join('');
+  modal.hidden = false;
+}
+function hideSessionSummary() {
+  const modal = $('sumModal');
+  if (modal) modal.hidden = true;
+}
+
+
 /* ---------------- boot ---------------- */
 async function boot() {
   loadPrefs();
@@ -7233,7 +8030,10 @@ async function boot() {
   attachEvents();
   syncTransport();
   setAlertOn(AL.on);
+  armAudioUnlock();
+  micDspButton();
   studioBoot();
+  bootEmbedded();
   requestAnimationFrame(loop);
   window.__VTL = {
     S,
@@ -7264,6 +8064,45 @@ async function boot() {
       };
     },
     setAlert: (on) => { setAlertOn(on); return AL.on; },
+    alertTiming: () => ({
+      switchMs: AL_SWITCH_MS, fastMs: AL_SWITCH_FAST_MS, minDwellMs: AL_MIN_DWELL_MS, holdMs: AL_HOLD_MS,
+      inputThreshDb: INPUT_DB_THRESH, inputFreshMs: INPUT_FRESH_MS,
+    }),
+    meter: () => {
+      const L = S.live;
+      const bar = $('lvlBar');
+      return {
+        inDb: L.inDb == null ? null : +L.inDb.toFixed(1),
+        inputAlive: !!(L.inAt && performance.now() - L.inAt < INPUT_FRESH_MS && L.inDb > INPUT_DB_THRESH),
+        width: bar ? bar.style.width : '',
+        lockText: $('liveLockText') ? $('liveLockText').textContent : '',
+        lockSub: $('liveLockSub') ? $('liveLockSub').textContent : '',
+        deadAudio: !!L.deadAudio,
+        audioState: L.audioState || (actx ? actx.state : null),
+        snr: L.snr == null ? null : +L.snr.toFixed(1),
+        noiseFloor: L.noiseFloor,
+        gateOpen: !!(L.frames.length && L.frames[L.frames.length - 1].f0 > 0),
+      };
+    },
+    dsp: () => micDspPref(),
+    setDsp: (p) => { saveMicDspPref(p || {}); micDspButton(); return micDspPref(); },
+    camState: () => ({
+      status: CAM.status, on: CAM.on, model: CAM.model, modelErr: CAM.modelErr || null,
+      constraintTag: CAM.constraintTag || null, attempts: CAM.attempts ? CAM.attempts.slice() : [],
+      note: CAM.note, noteWarn: CAM.noteWarn,
+      fixVisible: $('btnCamFix') ? !$('btnCamFix').hidden : false,
+      fixLabel: $('btnCamFix') ? $('btnCamFix').textContent : '',
+      embedShown: $('camEmbed') ? !$('camEmbed').hidden : false,
+      embedNoteShown: $('embedNote') ? !$('embedNote').hidden : false,
+      embedded: inEmbeddedFrame(),
+      videoW: $('camVideo') ? $('camVideo').videoWidth : 0,
+    }),
+    supportRx: () => { const ev = evaluateVoice(); return supportRx(ev); },
+    phraseEnd: () => (S.live.lastPhraseEnd ? JSON.parse(JSON.stringify(S.live.lastPhraseEnd)) : null),
+    session: () => ({ events: (S.session && S.session.events ? S.session.events.slice(-40) : []), open: $('sumModal') ? !$('sumModal').hidden : false, body: $('sumBody') ? $('sumBody').textContent : '' }),
+    showSummary: () => { maybeSessionSummary(); return $('sumModal') ? !$('sumModal').hidden : false; },
+    vow5: () => ({ on: VOW5.on, buckets: VOW5.buckets ? Object.keys(VOW5.buckets).map((k) => k + ':' + VOW5.buckets[k].length) : [], score: $('v5Score') ? $('v5Score').textContent : '', msg: $('v5Msg') ? $('v5Msg').textContent : '' }),
+    sovt: () => ({ phase: SOVT.phase, step: $('sovtStep') ? $('sovtStep').textContent : '', delta: $('sovtDelta') ? $('sovtDelta').textContent : '', a1: SOVT.a1, a2: SOVT.a2 }),
     ...studioHooks(),
     fit: (f1f2) => fitVowelEnvelope,
     loadWavBase64: async (b64, name) => {

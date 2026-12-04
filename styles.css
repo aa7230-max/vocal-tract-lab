@@ -2327,3 +2327,161 @@ body {
   .upd-btn { min-height: 34px; padding: 0 10px; font-size: 10px; }
   .ver-badge { font-size: 9.5px; padding: 3px 7px; }
 }
+
+/* ============ v4.3: 즉각 피드백 · 미니앱 안내 · 지지 처방 · 새 트래커 ============ */
+.live-alert[data-level="listen"] { --la: var(--accent-2); }
+.lvl i.hot { background: linear-gradient(90deg, color-mix(in srgb, var(--rose) 45%, transparent), var(--rose)); }
+
+.embed-note {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin: 6px 0 0; padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--amber) 9%, var(--panel));
+  font-size: 10.5px; line-height: 1.4; color: var(--ink-2);
+}
+.embed-link {
+  display: inline-flex; align-items: center; gap: 4px;
+  min-height: 30px; padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--accent); color: var(--on-accent);
+  font-size: 11px; font-weight: 800; text-decoration: none;
+  border: 1px solid color-mix(in srgb, var(--accent) 70%, #000);
+}
+.embed-link:active { transform: scale(.98); }
+body.is-embedded #btnMsDsp { display: none; }
+
+.cam-embed {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  margin: 6px 0 0; font-size: 10.5px; color: var(--ink-3); text-align: center;
+}
+.cam-fix { margin-top: 6px; }
+.cam-placeholder .embed-link { min-height: 32px; font-size: 11.5px; }
+
+/* 발성 코치 — 음성학 / 몸 밸런스 두 줄 처방 */
+.coach-fix {
+  display: grid; gap: 6px;
+  margin: 8px 0 2px;
+}
+.cf-row {
+  display: grid; grid-template-columns: 58px 1fr; gap: 8px;
+  align-items: start;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.cf-tag {
+  display: inline-flex; justify-content: center;
+  padding: 2px 0;
+  border-radius: 999px;
+  font-size: 9.5px; font-weight: 800; letter-spacing: -0.02em;
+  color: var(--accent-2);
+  background: var(--accent-soft);
+}
+.cf-row p { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--ink); word-break: keep-all; overflow-wrap: anywhere; }
+.coach-fix.warn .cf-phon { border-color: color-mix(in srgb, var(--rose) 35%, var(--line)); }
+.coach-fix.warn .cf-phon .cf-tag { color: var(--rose); background: var(--rose-soft); }
+.coach-fix.soft .cf-tag { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
+.coach-fix.good .cf-tag { color: var(--accent-2); }
+
+/* 5모음 균일화 */
+.v5-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.v5-score { margin-left: auto; font-size: 13px; font-weight: 800; color: var(--accent-2); }
+.v5-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 5px; }
+.v5-list li {
+  display: grid; grid-template-columns: 30px 1fr 52px; gap: 8px; align-items: center;
+  padding: 6px 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2);
+}
+.v5-list li b { font-size: 12px; }
+.v5-list li i { display: block; height: 6px; border-radius: 999px; background: var(--line-2); overflow: hidden; }
+.v5-list li i em { display: block; height: 100%; width: 0; border-radius: 999px; background: var(--accent); }
+.v5-list li span { font-family: var(--mono); font-size: 10px; color: var(--ink-3); text-align: right; }
+.v5-list li.weak { border-color: color-mix(in srgb, var(--rose) 40%, var(--line)); }
+.v5-list li.weak i em { background: var(--rose); }
+.v5-msg { margin-top: 8px; font-size: 11px; line-height: 1.45; color: var(--ink-2); }
+
+/* SOVT 비교 */
+.sovt-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sovt-step { margin-left: auto; font-size: 11px; font-weight: 800; color: var(--accent-2); }
+.sovt-steps { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 5px; }
+.sovt-steps li {
+  display: flex; justify-content: space-between; gap: 8px;
+  padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2);
+  font-size: 11px;
+}
+.sovt-steps li b { font-weight: 800; }
+.sovt-steps li span { color: var(--ink-3); font-family: var(--mono); font-size: 10.5px; text-align: right; }
+.sovt-steps li.on { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
+.sovt-steps li.done span { color: var(--ink-2); }
+.sovt-delta {
+  margin-top: 8px; padding: 8px 10px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--panel-2);
+  font-size: 11.5px; line-height: 1.5; color: var(--ink);
+}
+.sovt-delta .up { color: var(--accent-2); font-weight: 800; }
+.sovt-delta .down { color: var(--rose); font-weight: 800; }
+
+/* 연습 1장 요약 */
+.sum-modal {
+  position: fixed; inset: 0; z-index: 90;
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+  background: rgba(4, 13, 20, .55);
+  backdrop-filter: blur(3px);
+}
+.sum-card {
+  width: min(460px, 100%);
+  max-height: min(80vh, 640px);
+  overflow: auto;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 24px 60px -24px rgba(4, 13, 20, .7);
+  padding: 14px 16px 16px;
+}
+.sum-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sum-head h2 { margin: 0; font-size: 15px; }
+.sum-body { margin-top: 10px; display: grid; gap: 8px; }
+.sum-item {
+  padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2);
+  font-size: 12px; line-height: 1.5;
+}
+.sum-item b { display: block; font-size: 12.5px; margin-bottom: 2px; }
+.sum-item .why { color: var(--ink-2); font-size: 11.5px; }
+.sum-rx {
+  padding: 10px 11px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  font-size: 12px; line-height: 1.5; font-weight: 700;
+}
+.sum-foot { display: flex; justify-content: flex-end; margin-top: 12px; }
+.sum-empty { font-size: 12px; color: var(--ink-2); }
+@media (max-width: 380px) {
+  .cf-row { grid-template-columns: 1fr; gap: 4px; }
+  .cf-tag { justify-self: start; padding: 2px 8px; }
+  .v5-list li { grid-template-columns: 26px 1fr 44px; }
+}
+
+.status-row { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+.status-row .status-line { flex: 1 1 auto; margin: 0; min-width: 0; }
+.mic-dsp {
+  flex: none;
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 4px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+.mic-dsp[aria-pressed="true"] {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--line));
+  background: color-mix(in srgb, var(--amber) 10%, var(--panel));
+}
