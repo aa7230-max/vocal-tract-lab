@@ -763,7 +763,7 @@ function vibratoScan(frames) {
    '추정'입니다. EGG(전기성문파형), 후두경, MRI 실측이 아닙니다.
    UI에서도 항상 '음향 추정'으로 표시합니다.
    ============================================================ */
-const V5_VERSION = '5.0.0';
+const V5_VERSION = '5.5.0';
 
 /* 대역 평균 파워(dB) — 스펙트럼은 dB라서 파워로 되돌려 평균한다 */
 function specBandDb(spec, binHz, lo, hi, n) {
@@ -3350,12 +3350,14 @@ function liveReset() {
 function stopMic(opts) {
   const o = opts || {};
   const L = S.live;
+  if (typeof st55EndurFlush === 'function') { try { st55EndurFlush(); } catch (e55) { /* ignore */ } }
   micToken++;
   if (L.src) { try { L.src.disconnect(); } catch (e) { /* ignore */ } L.src = null; }
   if (L.hp) { try { L.hp.disconnect(); } catch (e) { /* ignore */ } L.hp = null; }
   if (L.lp) { try { L.lp.disconnect(); } catch (e) { /* ignore */ } L.lp = null; }
   if (L.analyser) { try { L.analyser.disconnect(); } catch (e) { /* ignore */ } L.analyser = null; }
   if (L.sink) { try { L.sink.disconnect(); } catch (e) { /* ignore */ } L.sink = null; }
+  if (typeof st55MonitorDetach === 'function') st55MonitorDetach();
   if (L.stream) {
     try { L.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); } catch (e) { /* ignore */ }
     L.stream = null;
@@ -3488,6 +3490,7 @@ async function startMic(opts) {
   L.specBuf = new Float32Array(analyser.frequencyBinCount);
   L.analyser = analyser;
   L.sink = sink;
+  try { st55MonitorAttach(); } catch (e55) { /* ignore */ }
   L.buf = new Float32Array(analyser.fftSize);
   L.active = true;
   L.status = 'live';
@@ -3532,7 +3535,8 @@ function tickLive(nowMs) {
   L.analyser.getFloatTimeDomainData(L.buf);
   let sum = 0;
   for (let i = 0; i < L.buf.length; i++) sum += L.buf[i] * L.buf[i];
-  const rms = Math.sqrt(sum / L.buf.length);
+  /* v5.5 — 방·마이크 캘리브레이션에서 잰 입력 게인을 적용해 기기·거리 차를 맞춘다 */
+  const rms = Math.sqrt(sum / L.buf.length) * (L.inputGain || 1);
 
   /* 입력 신호 계기 — 음정이 잡히기 전에도 "내 소리가 들어오고 있다"를 바로 보여 준다 */
   const inDb = 20 * Math.log10(Math.max(1e-7, rms));
@@ -3557,7 +3561,7 @@ function tickLive(nowMs) {
   if (!L.noiseFloor) L.noiseFloor = 0.002;
   if (rms < L.noiseFloor * 1.8) L.noiseFloor = L.noiseFloor * 0.9 + rms * 0.1;
   else L.noiseFloor = Math.min(L.noiseFloor * 1.0006 + 1e-7, 0.03);
-  const gate = Math.max(0.0045, L.noiseFloor * 2.4);
+  const gate = Math.max(0.0045, L.noiseFloor * (L.gateMul || 2.4));
   /* 배경음 대비 신호비(SNR) — 반주·환경 소음이 섞여도 이 선을 넘어야 발성으로 본다.
      부드러운 가성·시작음을 놓치지 않도록 예전 9dB에서 5.5dB로 낮춰다. */
   const snr = 20 * Math.log10(Math.max(1e-7, rms) / Math.max(1e-7, L.noiseFloor));
@@ -3736,6 +3740,7 @@ function tickLive(nowMs) {
   };
   frame.reg = stableRegister(frame);
   L.frames.push(frame);
+  try { st55FrameHook(frame); } catch (e55) { /* ignore */ }
   if (L.frames.length > 900) L.frames.shift();
   if (f0 > 0) {
     if (!L.minF0 || f0 < L.minF0) L.minF0 = f0;
@@ -5347,7 +5352,7 @@ function v5OnsetHistRender() {
   const now = performance.now();
   if (now - (S.live.onsetPaintAt || 0) < 500) return;
   S.live.onsetPaintAt = now;
-  const arr = S.live.onsetHist.slice(-5);
+  const arr = (S.live.onsetHist || []).slice(-5);   /* v5.5 — 마이크를 켜기 전에도 안전하게 */
   if (!arr.length) {
     if (el.innerHTML !== '<span class="oh-empty">어택 이력 없음</span>') el.innerHTML = '<span class="oh-empty">어택 이력 없음</span>';
     return;
@@ -5387,7 +5392,7 @@ function updateV5(ev) {
   if (!ready) {
     for (const id of ['v5Cq', 'v5Nasal', 'v5Focus', 'v5Depth', 'coreCq', 'coreNasal', 'coreDepth', 'coreFocus']) txt(id, '—');
     for (const id of ['v5CqBar', 'v5NasalBar', 'v5FocusBar', 'v5DepthBar', 'coreCqBar', 'coreNasalBar', 'coreDepthBar', 'coreFocusBar']) setBar(id, 0);
-    txt('coreCqSub', '균형 45–65'); txt('coreNasalSub', '구강 위주 <30');
+    txt('coreCqSub', '목표 ' + genre55Band().cq[0] + '–' + genre55Band().cq[1] + '%'); txt('coreNasalSub', '구강 위주 <30');
     txt('coreDepthSub', '깊은 지지 ≥60'); txt('coreFocusSub', '앞쪽 초점 ≥58');
     txt('v5CqSub', live ? '소리를 내면 측정' : '실시간 마이크에서 측정');
     txt('v5NasalSub', '구강 위주 ↔ 과비음');
@@ -5538,10 +5543,10 @@ function updateV5(ev) {
   if ($('sgBadgeNasal')) txt('sgBadgeNasal', nas <= 35 ? '비강 닫힘 ' + (100 - nas) + '%' : '비강 열림 추정 ' + nas + '%');
 
   /* 스펙트럼 · 지도 */
-  const clsBand = styleMode() === 'classical' ? [2500, 3500] : [3000, 4000];
-  const share = v5SpecShare(clsBand[0], clsBand[1]);
+  const gBand = genre55Band();
+  const share = v5SpecShare(gBand.lo, gBand.hi);
   txt('specShare', share == null ? '—' : '적중 ' + Math.round(share) + '%');
-  txt('specBand', styleMode() === 'classical' ? '가수 포먼트 2.5–3.5kHz' : '트웽·명료도 3–4kHz');
+  txt('specBand', gBand.kr + ' · ' + gBand.cue);
   drawSpectrum();
   if (now - (L.pmapAt || 0) > 400) { L.pmapAt = now; drawPassaggioMap(); }
   drawDrift();
@@ -5669,7 +5674,10 @@ function drawSpectrum() {
   const yOf = (db) => padT + (1 - clamp((db - botDb) / (topDb - botDb), 0, 1)) * IH;
   /* 목표 공명대 */
   const cls = styleMode() === 'classical';
-  const lo = cls ? 2500 : 3000, hi = cls ? 3500 : 4000;
+  /* v5.5 — 장르 프리셋이 목표 공명대를 정한다(없으면 스타일 기본값) */
+  const g55 = (typeof GENRES55 !== 'undefined' && ST55 && GENRES55[ST55.genre]) ? GENRES55[ST55.genre] : null;
+  const lo = g55 ? g55.band[0] : (cls ? 2500 : 3000);
+  const hi = g55 ? g55.band[1] : (cls ? 3500 : 4000);
   const bx0 = xOf(lo), bx1 = xOf(hi);
   const grad = g.createLinearGradient(bx0, 0, bx1, 0);
   grad.addColorStop(0, cls ? 'rgba(94,234,212,0.10)' : 'rgba(251,113,133,0.13)');
@@ -5733,6 +5741,8 @@ function drawSpectrum() {
     g.textAlign = 'center';
     g.fillText('실시간 마이크를 켜면 스펙트럼이 그려집니다', padL + IW / 2, padT + IH / 2);
   }
+  /* v5.5 — 베스트 테이크 포락선을 점선으로 겹친다 */
+  try { st55DrawBest(g, { xOf, yOf, padL, IW, fMin, fMax }); } catch (e55) { /* ignore */ }
   /* F1 기준선 */
   const sm = L.smooth;
   if (sm && sm.f1 > fMin && sm.f1 < fMax) {
@@ -5748,7 +5758,7 @@ function drawSpectrum() {
   g.textAlign = 'left';
   g.fillStyle = cls ? 'rgba(94,234,212,0.85)' : 'rgba(251,113,133,0.9)';
   g.font = '600 8.5px Pretendard, system-ui, sans-serif';
-  g.fillText(cls ? '목표: 가수 포먼트 2.5–3.5k' : '목표: 트웽 3–4k', Math.min(bx0, w - 130) + 4, padT + 10);
+  g.fillText('목표: ' + (g55 ? g55.cue : (cls ? '가수 포먼트 2.5–3.5k' : '트웽 3–4k')), Math.min(bx0, w - 130) + 4, padT + 10);
 }
 
 /* ---- 그래프: 음정별 빠사지오 지도 ---- */
@@ -6072,6 +6082,7 @@ function loopFrame(now) {
     updateLiveAlert(now);
     updateStudio(ev);
     updateV5(ev);
+    st55Tick(now, ev);
     pnTick(now);
     updateLiveLock();
     if (isLabOpen()) drawTrainer();
@@ -7911,6 +7922,9 @@ function camAfterMetrics(now) {
     else camBasePaint();
   }
 
+  /* v5.5 — 얼굴 분석 + (대칭·목·프레이밍·입안/혀) 추정치 갱신 */
+  try { camPlusAfter(now); } catch (e55) { /* ignore */ }
+
   /* fps/상태 표시는 1초마다 */
   if (now - (CAM.paintAt || 0) > 1000) { CAM.paintAt = now; camPaint(); }
 }
@@ -8072,6 +8086,8 @@ function camDraw() {
     ratio: CAM.sm && CAM.sm.mouthRatio > 0 ? CAM.sm.mouthRatio : null,
     target: camMouthTarget(),
   });
+  /* v5.5 — 대칭·목 ROI·프레이밍·입안/혀·고스트 오버레이 */
+  try { camPlusDraw(g, r, sz); } catch (e55) { /* ignore */ }
 }
 
 /* 권장 입 벌림(세로/가로 비율) — 지금 모음의 개구도(jaw)와 발성 스타일에서 뽑는다 */
@@ -8449,7 +8465,7 @@ function updateStudio(ev) {
 }
 
 /* ---------- 5. 버전 · 업데이트 ---------- */
-const VER = { web: '5.0.0', apk: '', latest: null, busy: false };
+const VER = { web: '5.5.0', apk: '', latest: null, busy: false };
 
 function verParts(v) {
   return String(v || '0').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
@@ -8695,6 +8711,7 @@ async function recStart() {
     : undefined;
   REC.chunks = [];
   REC.marks = [];
+  try { rec55Reset(); } catch (e55) { /* ignore */ }
   REC.lastKind = {};
   REC.lastMark = 0;
   REC.retried = false;
@@ -8733,6 +8750,12 @@ function recLoopStart() {
       if (!REC.drawErr) { REC.drawErr = String((e && e.message) || e); recMsg('녹화 화면을 그리지 못했어요 · 다시 시도해 주세요', true); }
     }
     try { recMarkScan(now); } catch (e) { /* ignore */ }
+    /* v5.5 — 파형·접촉률·비음·F0 동기 스냅샷은 녹화 루프에서 직접 담는다 */
+    try {
+      const fs55 = S.live.frames;
+      if (fs55 && fs55.length) st55FrameHook(fs55[fs55.length - 1]);
+      rec55WaveSample(now);
+    } catch (e55) { /* ignore */ }
     recRetry(now);
     /* 일부 WebView/크롬은 타임슬라이스만으로는 조각을 내보내지 않는다 → 주기적으로 강제 flush */
     if (REC.mr && REC.mr.state === 'recording' && now - (REC.lastFlush || 0) > 600) {
@@ -9015,16 +9038,28 @@ function recFinalize() {
       if (f) f.style.width = (clamp(v.currentTime / Math.max(0.1, d), 0, 1) * 100).toFixed(1) + '%';
       txt('recNow', fmtTime(v.currentTime));
     };
+    /* v5.5 — A-B 반복은 재생 중 50ms마다 확인해 경계를 넘지 않게 한다 */
+    clearInterval(REC.abTimer);
+    REC.abTimer = setInterval(() => {
+      if (!REC.ab || !REC.ab.loop || REC.ab.A == null || REC.ab.B == null) return;
+      if (!v || v.paused || !isFinite(v.currentTime)) return;
+      if (v.currentTime >= REC.ab.B || v.currentTime < REC.ab.A - 0.4) {
+        try { v.currentTime = REC.ab.A; } catch (e) { /* ignore */ }
+      }
+    }, 50);
   }
   const empty = $('recEmpty');
   if (empty) empty.hidden = true;
   recMsg('녹화 완료 · ' + (REC.marks.length ? REC.marks.length + '개 문제 지점 표시됨' : '문제 지점은 없었어요') + ' · 점을 누르면 그 순간부터 재생합니다');
   recRenderTrack();
   recPaint();
+  try { rec55Draw(); } catch (e55) { /* ignore */ }
 }
 
 function recClear() {
   if (REC.active) recStop('녹화를 먼저 마칩니다');
+  clearInterval(REC.abTimer);
+  REC.abTimer = 0;
   if (REC.url) { try { URL.revokeObjectURL(REC.url); } catch (e) { /* ignore */ } REC.url = null; }
   REC.marks = [];
   REC.dur = 0;
@@ -9983,6 +10018,1765 @@ function hideSessionSummary() {
 }
 
 
+/* ============================================================
+   v5.5 — 보이스 스튜디오 · 장르·지구력·반주·피로도 · 스테이지 HUD
+   ────────────────────────────────────────────────────────────
+   여기서 새로 나오는 수치(균일도·지구력·피로도·대칭·목 긴장·
+   입안/혀·캘리브레이션)는 마이크 신호와 영상 랜드마크/픽셀에서
+   계산한 '추정'입니다. 화면에도 항상 추정으로 표시합니다.
+   첫 화면(카메라 + 네 수치 + 성대 단면 + 한 줄 처방)은 그대로 두고,
+   새 도구는 모두 접기/펼치기 안에 넣어 정돈을 유지합니다.
+   ============================================================ */
+const V55_KEY = 'vtl.v55.v1';
+const LYR55_KEY = 'vtl.lyrics.v1';
+
+const GENRES55 = {
+  opera: {
+    kr: '오페라·성악', style: 'classical', band: [2500, 3500], cue: '가수 포먼트 2.5–3.5k',
+    cq: [45, 65], vibRate: [4.5, 6.5], vibDep: [30, 90], palatal: 55,
+    hint: '모음을 둥글게 좁혀(커버링) F1을 f0의 약 3배 안쪽에 두고, 2.5–3.5kHz 광대 울림을 유지합니다.',
+  },
+  musical: {
+    kr: '뮤지컬 벨팅', style: 'belting', band: [2800, 4000], cue: '트웽·광대 링 2.8–4k',
+    cq: [40, 62], vibRate: [4.0, 6.0], vibDep: [15, 60], palatal: 62,
+    hint: 'F1을 조금 더 열어도 되지만 2.8–4kHz 트웽과 광대 링이 살아 있어야 합니다. H1−H2가 무너지면 목으로 미는 신호입니다.',
+  },
+  pop: {
+    kr: '팝·발라드', style: 'belting', band: [2000, 3200], cue: '말하듯 자연스러운 2–3.2k',
+    cq: [35, 55], vibRate: [4.5, 6.5], vibDep: [10, 45], palatal: 48,
+    hint: '말하듯 편한 접촉과 자연스러운 비브라토를 씁니다. 과한 커버링보다 모음 명료도와 일정한 공기량이 우선입니다.',
+  },
+  crossover: {
+    kr: '크로스오버', style: 'classical', band: [2400, 3400], cue: '성악 지지 + 밝은 2.4–3.4k',
+    cq: [42, 60], vibRate: [4.5, 6.0], vibDep: [20, 70], palatal: 55,
+    hint: '성악의 지지·커버링을 유지하면서 2.4–3.4kHz를 조금 더 밝게 씁니다. 마이크를 쓰므로 과한 압력은 피합니다.',
+  },
+};
+
+const WARM55_STEPS = [
+  { name: '턱 풀기', sec: 30, guide: '어금니를 살짝 벌린 채 턱을 천천히 좌우로 — 입안 공간은 그대로 유지합니다.' },
+  { name: '립 트릴', sec: 45, guide: '입술을 가볍게 떨어 [브르르] — 편한 높이에서 5번, 숨은 일정하게.' },
+  { name: '허밍', sec: 45, guide: '입을 다물고 [음~] — 코와 광대가 간질간질한 울림을 느끼며 내려갑니다.' },
+  { name: '5음 스케일', sec: 60, guide: '[아]로 1-2-3-4-5-4-3-2-1 — 편한 키에서, 모음 형태를 유지합니다.' },
+];
+
+const ST55 = {
+  tab: 'train',
+  genre: 'opera',
+  monitor: false,
+  pnBase: 52,
+  pnTrans: 0,
+  lastTick: 0,
+  lastPaint: 0,
+  warm: { on: false, i: 0, t0: 0, done: [] },
+  messa: { on: false, t0: 0, samples: [], dur: 12, result: null, last: 0, msg: '' },
+  chord: { root: 58, mode: 'root', et: null, ji: null, note: '', ref: '' },
+  endur: { runStart: 0, lastVoiced: 0, results: [], best: 0 },
+  ribbon: { on: false, t0: 0, elapsed: 0, seq: [], step: 0.55, hist: [], good: 0, total: 0, base: 51 },
+  best: null,
+  cal: { floor: 0, gain: 1, at: 0, active: false, t0: 0, inDbs: [], levels: [], msg: '' },
+  fatigue: { score: 0, label: '—', drop: null, jit: null, at: 0, rest: false },
+  ghost: null,
+  camFlags: { sym: true, neck: true, frame: true, mouth: true, ghost: false },
+  lyrics: [],
+};
+
+/* ---------------- 작은 도우미 ---------------- */
+function st55Canvas(id) {
+  const cv = $(id);
+  if (!cv) return null;
+  if (cv.offsetParent === null) return null;   /* 접혀 있으면 그리지 않는다 */
+  const sz = fitCanvas(cv);
+  if (sz.w < 40 || sz.h < 26) return null;
+  return { cv, g: cv.getContext('2d'), w: sz.w, h: sz.h };
+}
+function st55Tone(el, tone) {
+  if (!el) return;
+  el.classList.remove('good', 'warn', 'soft');
+  if (tone) el.classList.add(tone);
+}
+function st55Beep(freq, dur, vol) {
+  const ctx = ensureCtx();
+  if (!ctx) return;
+  try {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.value = freq || 880;
+    g.gain.setValueAtTime(0.0001, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(vol || 0.05, ctx.currentTime + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + (dur || 0.12));
+    o.connect(g); g.connect(ctx.destination);
+    o.start(); o.stop(ctx.currentTime + (dur || 0.12) + 0.03);
+  } catch (e) { /* ignore */ }
+}
+function st55Live() { return !!(S.live && S.live.active); }
+function st55NowHz() {
+  const ev = S.ev;
+  if (AL && AL.hz > 0) return AL.hz;
+  if (ev && ev.f0 > 0) return ev.f0;
+  const L = S.live;
+  const f = L.frames && L.frames.length ? L.frames[L.frames.length - 1] : null;
+  return f && f.f0 > 0 ? f.f0 : 0;
+}
+function st55NowDb() {
+  const L = S.live;
+  let f = L.frames && L.frames.length ? L.frames[L.frames.length - 1] : null;
+  if (!f || !(f.level > 0)) f = S.analysis ? frameAt(S.playhead) : null;
+  if (!f || !(f.level > 0)) return null;
+  return 20 * Math.log10(Math.max(1e-7, f.level));
+}
+
+/* ---------------- 저장/불러오기 ---------------- */
+function st55Save() {
+  try {
+    localStorage.setItem(V55_KEY, JSON.stringify({
+      genre: ST55.genre, monitor: ST55.monitor, pnTrans: ST55.pnTrans,
+      camFlags: ST55.camFlags, cal: { floor: ST55.cal.floor, gain: ST55.cal.gain, at: ST55.cal.at },
+      best: ST55.best ? { env: Array.from(ST55.best.env), binHz: ST55.best.binHz, cq: ST55.best.cq, nasal: ST55.best.nasal, vib: ST55.best.vib, at: ST55.best.at, note: ST55.best.note } : null,
+    }));
+  } catch (e) { /* storage unavailable */ }
+}
+function st55Load() {
+  try {
+    const raw = localStorage.getItem(V55_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (p && GENRES55[p.genre]) ST55.genre = p.genre;
+      if (p && typeof p.monitor === 'boolean') ST55.monitor = p.monitor;
+      if (p && isFinite(p.pnTrans)) ST55.pnTrans = clamp(p.pnTrans, -12, 12);
+      if (p && p.camFlags) Object.assign(ST55.camFlags, p.camFlags);
+      if (p && p.cal && isFinite(p.cal.floor)) {
+        ST55.cal.floor = p.cal.floor; ST55.cal.gain = clamp(p.cal.gain || 1, 0.4, 4); ST55.cal.at = p.cal.at || 0;
+      }
+      if (p && p.best && p.best.env && p.best.binHz) {
+        ST55.best = {
+          env: Float32Array.from(p.best.env), binHz: p.best.binHz,
+          cq: p.best.cq, nasal: p.best.nasal, vib: p.best.vib || null,
+          at: p.best.at, note: p.best.note || '',
+        };
+      }
+    }
+  } catch (e) { /* ignore */ }
+  try {
+    const ly = JSON.parse(localStorage.getItem(LYR55_KEY) || '[]');
+    if (Array.isArray(ly)) ST55.lyrics = ly.filter((r) => r && typeof r.line === 'string').slice(0, 40)
+      .map((r) => ({ line: r.line, memo: typeof r.memo === 'string' ? r.memo : '' }));
+  } catch (e) { /* ignore */ }
+  if (!ST55.lyrics.length) ST55.lyrics = [{ line: '', memo: '' }];
+}
+
+/* ---------------- 탭 ---------------- */
+function st55SetTab(name) {
+  ST55.tab = name;
+  const map = { train: 'st55Train', chord: 'st55Chord', genre: 'st55Genre', memo: 'st55Memo' };
+  const btn = { train: 'st55TabTrain', chord: 'st55TabChord', genre: 'st55TabGenre', memo: 'st55TabMemo' };
+  for (const k in map) {
+    const p = $(map[k]), b = $(btn[k]);
+    if (p) p.hidden = k !== name;
+    if (b) {
+      b.classList.toggle('is-on', k === name);
+      b.setAttribute('aria-selected', k === name ? 'true' : 'false');
+    }
+  }
+  if (name === 'train') { messa55Draw(); }
+  if (name === 'chord') { chord55Draw(); ribbon55Draw(); }
+  if (name === 'memo') { rec55Draw(); }
+}
+
+/* ---------------- 장르 프리셋 ---------------- */
+function st55Genre(key) {
+  if (!GENRES55[key]) return;
+  ST55.genre = key;
+  const g = GENRES55[key];
+  S.style = g.style;
+  try { savePrefs(); } catch (e) { /* ignore */ }
+  try { updateStyleUI(); updateTrUI(); } catch (e) { /* ignore */ }
+  for (const b of document.querySelectorAll('#genre55Chips .tool-chip')) {
+    const on = b.dataset.genre === key;
+    b.classList.toggle('is-on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  st55PaintGenre();
+  st55Save();
+  try { drawSpectrum(); } catch (e) { /* ignore */ }
+}
+function st55PaintGenre() {
+  const g = GENRES55[ST55.genre] || GENRES55.opera;
+  txt('genre55Badge', g.kr);
+  txt('genre55Cq', g.cq[0] + '–' + g.cq[1] + '%');
+  txt('genre55Vib', g.vibRate[0].toFixed(1) + '–' + g.vibRate[1].toFixed(1) + 'Hz · ' + g.vibDep[0] + '–' + g.vibDep[1] + '¢');
+  txt('genre55Pal', g.palatal + '%');
+  txt('genre55Band', (g.band[0] / 1000).toFixed(1).replace('.0', '') + '–' + (g.band[1] / 1000).toFixed(1).replace('.0', '') + 'k');
+  txt('genre55Hint', g.hint);
+}
+function genre55Band() {
+  const g = GENRES55[ST55.genre] || GENRES55.opera;
+  return { lo: g.band[0], hi: g.band[1], cue: g.cue, kr: g.kr, cq: g.cq };
+}
+
+/* ---------------- 3분 워밍업 ---------------- */
+function warm55ListPaint() {
+  const el = $('warm55List');
+  if (!el) return;
+  el.innerHTML = WARM55_STEPS.map((s, i) => {
+    const cls = ST55.warm.on && ST55.warm.i === i ? 'is-on' : (ST55.warm.done[i] ? 'is-done' : '');
+    return '<li class="' + cls + '"><span>' + (i + 1) + '. ' + s.name + '</span><b>' + s.sec + 's</b></li>';
+  }).join('');
+}
+function warm55Start() {
+  ST55.warm = { on: true, i: 0, t0: performance.now(), done: [] };
+  txt('warm55Badge', '진행 중');
+  st55Beep(660, 0.1, 0.04);
+  warm55Paint(true);
+  warm55ListPaint();
+}
+function warm55Stop(msg) {
+  ST55.warm.on = false;
+  txt('warm55Badge', msg || '대기');
+  if ($('warm55Bar')) $('warm55Bar').style.width = '0%';
+  warm55ListPaint();
+  if (!msg) txt('warm55Guide', '턱을 살짝 벌리고 천천히 좌우로 — 시작을 누르면 30초 → 45초 → 45초 → 60초로 자동 진행합니다.');
+}
+function warm55Paint(first) {
+  const w = ST55.warm;
+  const s = WARM55_STEPS[w.i] || WARM55_STEPS[0];
+  const el = w.on ? (performance.now() - w.t0) / 1000 : 0;
+  const left = Math.max(0, Math.ceil(s.sec - el));
+  txt('warm55Step', s.name);
+  txt('warm55Time', w.on ? left + 's' : s.sec + 's');
+  if (first || w.on) txt('warm55Guide', s.guide);
+  if ($('warm55Bar')) $('warm55Bar').style.width = (clamp(el / s.sec, 0, 1) * 100).toFixed(1) + '%';
+}
+function warm55Tick() {
+  const w = ST55.warm;
+  if (!w.on) return;
+  const s = WARM55_STEPS[w.i];
+  const el = (performance.now() - w.t0) / 1000;
+  if (el >= s.sec) {
+    w.done[w.i] = true;
+    w.i++;
+    if (w.i >= WARM55_STEPS.length) {
+      ST55.warm.on = false;
+      txt('warm55Badge', '완료');
+      if ($('warm55Bar')) $('warm55Bar').style.width = '100%';
+      txt('warm55Guide', '3분 워밍업을 마쳤습니다 · 이제 편한 [아]로 한 프레이즈 불러 보세요.');
+      warm55ListPaint();
+      st55Beep(990, 0.18, 0.05);
+      return;
+    }
+    w.t0 = performance.now();
+    st55Beep(880, 0.12, 0.05);
+    warm55ListPaint();
+  }
+  warm55Paint(false);
+}
+
+/* ---------------- 메사 디 보체 ---------------- */
+function messa55Start() {
+  if (!st55Live()) {
+    txt('messa55Badge', '마이크 필요');
+    txt('messa55Range', '실시간 분석을 먼저 켜 주세요');
+    return;
+  }
+  ST55.messa = { on: true, t0: performance.now(), samples: [], dur: 12, result: null, last: 0, msg: '' };
+  txt('messa55Badge', 'pp→ff→pp 진행');
+  txt('messa55Score', '—'); txt('messa55Range', '—'); txt('messa55Cents', '—'); txt('messa55Res', '—');
+  messa55Draw();
+}
+function messa55Stop(msg) {
+  ST55.messa.on = false;
+  txt('messa55Badge', msg || '대기');
+}
+function messa55Sample(now, ev) {
+  const m = ST55.messa;
+  if (!m.on) return;
+  if (now - m.last < 100) return;
+  m.last = now;
+  const hz = ev && ev.f0 > 0 ? ev.f0 : 0;
+  const s = S.live.v5s;
+  m.samples.push({
+    t: (now - m.t0) / 1000,
+    db: st55NowDb(),
+    hz,
+    cq: s ? s.cq : null,
+    ring: ev && ev.band != null ? ev.band : null,
+  });
+  if (m.samples.length > 160) m.samples.shift();
+}
+function messa55Finish() {
+  const m = ST55.messa;
+  m.on = false;
+  const xs = m.samples.filter((s) => s.db != null && isFinite(s.db));
+  if (xs.length < 12) {
+    txt('messa55Badge', '측정 부족');
+    txt('messa55Range', '소리를 12초 내내 이어 주세요');
+    messa55Draw();
+    return;
+  }
+  const dbs = xs.map((s) => s.db);
+  const mn = Math.min(...dbs), mx = Math.max(...dbs);
+  const range = mx - mn;
+  const norm = dbs.map((d) => (range > 1 ? (d - mn) / range : 0));
+  let err = 0;
+  for (let i = 0; i < norm.length; i++) {
+    const ideal = Math.sin(Math.PI * (i / Math.max(1, norm.length - 1)));
+    err += (norm[i] - ideal) * (norm[i] - ideal);
+  }
+  const rmse = Math.sqrt(err / norm.length);
+  const uni = clamp(100 * (1 - rmse * 1.45), 0, 100);
+  /* 음정 이탈: 전체 중앙값 대비 cent 흔들림 */
+  const hs = xs.filter((s) => s.hz > 0).map((s) => s.hz);
+  const med = hs.length ? median(hs) : 0;
+  const cents = hs.length ? hs.map((h) => 1200 * Math.log2(h / med)) : [];
+  const cAbs = cents.length ? median(cents.map((c) => Math.abs(c - median(cents)))) : null;
+  const cRange = cents.length ? Math.max(...cents) - Math.min(...cents) : null;
+  /* 접촉률 흔들림 = 공명 안정성 */
+  const cqs = xs.filter((s) => s.cq != null).map((s) => s.cq);
+  const cqSd = cqs.length > 3 ? std(cqs) : null;
+  const res = cqSd == null ? null : clamp(100 - cqSd * 3.2, 0, 100);
+  const pitchStab = cAbs == null ? 0 : clamp(100 - cAbs * 2.4, 0, 100);
+  const score = Math.round(clamp(0.62 * uni + 0.22 * pitchStab + 0.16 * (res == null ? 60 : res), 0, 100));
+  m.result = { score, uni, range, cAbs, cRange, res };
+  txt('messa55Badge', '완료');
+  txt('messa55Score', score + '%');
+  txt('messa55Score', score + '%');
+  st55Tone($('messa55Score'), score >= 75 ? 'good' : score >= 55 ? 'soft' : 'warn');
+  txt('messa55Range', range.toFixed(1) + ' dB');
+  txt('messa55Cents', cAbs == null ? '—' : '±' + cAbs.toFixed(1) + '¢');
+  st55Tone($('messa55Cents'), cAbs == null ? null : cAbs <= 12 ? 'good' : cAbs <= 25 ? 'soft' : 'warn');
+  txt('messa55Res', res == null ? '—' : Math.round(res) + '%');
+  st55Tone($('messa55Res'), res == null ? null : res >= 70 ? 'good' : res >= 50 ? 'soft' : 'warn');
+  messa55Draw();
+}
+function messa55Draw() {
+  const c = st55Canvas('messa55Canvas');
+  if (!c) return;
+  const { g, w, h } = c;
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(6,17,26,0.95)';
+  g.fillRect(0, 0, w, h);
+  const padL = 8, padR = 8, padT = 8, padB = 12;
+  const IW = w - padL - padR, IH = h - padT - padB;
+  g.strokeStyle = 'rgba(255,255,255,0.07)';
+  g.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const x = padL + (i / 4) * IW;
+    g.beginPath(); g.moveTo(x, padT); g.lineTo(x, padT + IH); g.stroke();
+  }
+  const m = ST55.messa;
+  const dur = m.dur || 12;
+  const xOf = (t) => padL + clamp(t / dur, 0, 1) * IW;
+  const yDb = (db) => padT + (1 - clamp((db + 60) / 48, 0, 1)) * IH;
+  /* 이상 곡선 (pp→ff→pp) */
+  g.beginPath();
+  for (let i = 0; i <= 60; i++) {
+    const t = (i / 60) * dur;
+    const v = Math.sin(Math.PI * (i / 60));
+    const y = padT + (1 - v) * IH * 0.86 - padT * 0.2;
+    i ? g.lineTo(xOf(t), y) : g.moveTo(xOf(t), y);
+  }
+  g.strokeStyle = 'rgba(255,255,255,0.28)';
+  g.setLineDash([3, 3]);
+  g.stroke();
+  g.setLineDash([]);
+  const xs = m.samples.filter((s) => s.db != null);
+  if (xs.length > 1) {
+    const dbs = xs.map((s) => s.db);
+    const mn = Math.min(...dbs), mx = Math.max(...dbs);
+    const range = Math.max(1, mx - mn);
+    g.beginPath();
+    xs.forEach((s, i) => {
+      const y = padT + (1 - (s.db - mn) / range) * IH * 0.78 + IH * 0.05;
+      i ? g.lineTo(xOf(s.t), y) : g.moveTo(xOf(s.t), y);
+    });
+    g.strokeStyle = 'rgba(94,234,212,0.95)';
+    g.lineWidth = 2;
+    g.stroke();
+    /* 음정 이탈 ±cent를 아래쪽에 얇게 */
+    const hs = xs.filter((s) => s.hz > 0);
+    if (hs.length > 1) {
+      const med = median(hs.map((s) => s.hz));
+      g.beginPath();
+      hs.forEach((s, i) => {
+        const c2 = clamp(1200 * Math.log2(s.hz / med), -50, 50);
+        const y = padT + IH - 2 - clamp((c2 + 50) / 100, 0, 1) * (IH * 0.22);
+        i ? g.lineTo(xOf(s.t), y) : g.moveTo(xOf(s.t), y);
+      });
+      g.strokeStyle = 'rgba(147,197,253,0.85)';
+      g.lineWidth = 1;
+      g.stroke();
+    }
+    /* 접촉률 */
+    const cqs = xs.filter((s) => s.cq != null);
+    if (cqs.length > 1) {
+      g.beginPath();
+      cqs.forEach((s, i) => {
+        const y = padT + IH - 2 - clamp(s.cq / 100, 0, 1) * (IH * 0.22);
+        i ? g.lineTo(xOf(s.t), y) : g.moveTo(xOf(s.t), y);
+      });
+      g.strokeStyle = 'rgba(251,191,36,0.8)';
+      g.lineWidth = 1;
+      g.stroke();
+    }
+  }
+  g.fillStyle = 'rgba(190,225,235,0.65)';
+  g.font = '8px "JetBrains Mono", monospace';
+  g.textAlign = 'left';
+  g.fillText('pp', padL + 1, padT + 9);
+  g.textAlign = 'center';
+  g.fillText('ff', padL + IW / 2, padT + 9);
+  g.textAlign = 'right';
+  g.fillText('pp', padL + IW - 1, padT + 9);
+  g.fillStyle = 'rgba(94,234,212,0.9)';
+  g.textAlign = 'left';
+  g.fillText('음량', padL + 1, padT + IH - 2);
+}
+
+/* ---------------- 한 호흡 지구력 ---------------- */
+function endur55ListPaint() {
+  const el = $('endur55List');
+  if (!el) return;
+  if (!ST55.endur.results.length) {
+    el.innerHTML = '<li><span>아직 기록 없음 · 2초 이상 한 호흡으로 불러 보세요</span></li>';
+    return;
+  }
+  el.innerHTML = ST55.endur.results.slice(-5).reverse().map((r) => (
+    '<li><span>' + r.dur.toFixed(1) + '초 · ' + r.note + '</span><b>음정 ' + r.pitchKeep + '% · 접촉 ' + r.cqKeep + '%</b></li>'
+  )).join('');
+}
+function endur55Finish(start, end) {
+  const fs = S.live.frames;
+  const arr = fs.filter((f) => f.t >= start && f.t <= end && f.f0 > 0 && f.voiced);
+  const dur = end - start;
+  if (dur < 2 || arr.length < 6) return;
+  const last3 = arr.filter((f) => f.t >= end - 3);
+  const use = last3.length >= 3 ? last3 : arr.slice(-Math.min(6, arr.length));
+  const med = median(arr.map((f) => f.f0));
+  const devs = use.map((f) => Math.abs(1200 * Math.log2((f.f0 || med) / med)));
+  const jit = devs.length ? devs.reduce((a, b) => a + b, 0) / devs.length : 0;
+  const lastMed = median(use.map((f) => f.f0));
+  const drift = Math.abs(1200 * Math.log2((lastMed || med) / med));
+  const pitchKeep = Math.round(clamp(100 - jit * 1.5 - Math.max(0, drift - 18) * 1.1, 0, 100));
+  const cqAll = arr.filter((f) => f.cq != null).map((f) => f.cq);
+  const cqLast = use.filter((f) => f.cq != null).map((f) => f.cq);
+  const cqKeep = cqAll.length > 2 && cqLast.length > 1
+    ? Math.round(clamp((median(cqLast) / Math.max(1, median(cqAll))) * 100, 0, 100))
+    : 0;
+  const note = noteLabel(med);
+  const score = Math.round(0.6 * pitchKeep + 0.4 * (cqKeep || 60));
+  ST55.endur.results.push({ dur, note, pitchKeep, cqKeep, score, at: Date.now() });
+  if (ST55.endur.results.length > 20) ST55.endur.results.shift();
+  if (dur > ST55.endur.best) ST55.endur.best = dur;
+  txt('endur55Dur', dur.toFixed(1) + '초');
+  txt('endur55Pitch', pitchKeep + '%');
+  txt('endur55Cq', cqKeep ? cqKeep + '%' : '—');
+  txt('endur55Best', ST55.endur.best.toFixed(1) + '초');
+  st55Tone($('endur55Pitch'), pitchKeep >= 80 ? 'good' : pitchKeep >= 60 ? 'soft' : 'warn');
+  st55Tone($('endur55Cq'), cqKeep >= 85 ? 'good' : cqKeep >= 65 ? 'soft' : 'warn');
+  txt('endur55Badge', '방금 기록');
+  endur55ListPaint();
+}
+function st55EndurFlush() {
+  const E = ST55.endur;
+  if (E.runStart && E.lastVoiced - E.runStart >= 1.8) {
+    try { endur55Finish(E.runStart, E.lastVoiced); } catch (e) { /* ignore */ }
+  }
+  E.runStart = 0;
+}
+function endur55Tick() {
+  if (!st55Live()) return;
+  const fs = S.live.frames;
+  if (!fs.length) return;
+  const last = fs[fs.length - 1];
+  const E = ST55.endur;
+  if (last.voiced && last.f0 > 0) {
+    if (!E.runStart) E.runStart = last.t;
+    E.lastVoiced = last.t;
+    const liveDur = last.t - E.runStart;
+    if (liveDur > 0.4) {
+      txt('endur55Dur', liveDur.toFixed(1) + '초 · 진행 중');
+      txt('endur55Badge', '측정 중');
+    }
+    /* 30초를 넘기면 한 프레이즈로 끊고 새 구간으로 이어서 잰다 */
+    if (liveDur >= 30) {
+      try { endur55Finish(E.runStart, E.lastVoiced); } catch (e) { /* ignore */ }
+      E.runStart = E.lastVoiced;
+    }
+  } else if (E.runStart && last.t - E.lastVoiced > 0.45) {
+    const start = E.runStart;
+    E.runStart = 0;
+    try { endur55Finish(start, E.lastVoiced); } catch (e) { /* ignore */ }
+  }
+}
+
+/* ---------------- 화음 인토네이션 튜너 ---------------- */
+const CHORD55_JI = { 0: 0, 3: -15.64, 4: -13.69, 7: 1.96, 12: 0 };
+const CHORD55_NAME = { 0: '근음', 3: '단3도', 4: '장3도', 7: '완전5도', 12: '옥타브' };
+function chord55Tones() {
+  const r = ST55.chord.root;
+  if (ST55.chord.mode === 'maj') return [r, r + 4, r + 7, r + 12];
+  if (ST55.chord.mode === 'min') return [r, r + 3, r + 7, r + 12];
+  return [r, r + 12];
+}
+function chord55Tick() {
+  const hz = st55NowHz();
+  const badge = $('chord55Badge');
+  if (!(hz > 0)) {
+    ST55.chord.et = null; ST55.chord.ji = null;
+    txt('chord55Note', '—'); txt('chord55Et', '—'); txt('chord55Ji', '—'); txt('chord55Ref', '—');
+    if (badge) { badge.textContent = '대기'; badge.classList.add('ghost'); }
+    chord55Draw();
+    return;
+  }
+  const tones = chord55Tones();
+  const m = freqToMidi(hz);
+  let best = tones[0], bd = 1e9;
+  for (const t of tones) { const d = Math.abs(m - t); if (d < bd) { bd = d; best = t; } }
+  const target = midiToFreq(best);
+  const et = 1200 * Math.log2(hz / target);
+  const iv = ((best - ST55.chord.root) % 12 + 12) % 12;
+  const jiOff = CHORD55_JI[iv] == null ? 0 : CHORD55_JI[iv];
+  const ji = et - jiOff;
+  ST55.chord.et = et; ST55.chord.ji = ji;
+  const far = Math.abs(et) > 100;
+  const jiCents = iv * 100 + jiOff;
+  ST55.chord.note = noteLabel(hz) + (far ? ' · 근음을 내 음에' : ' → ' + noteLabel(target));
+  ST55.chord.ref = (CHORD55_NAME[iv] || '근음') + ' · JI ' + jiCents.toFixed(1) + '¢' + (jiOff ? ' (ET ' + (jiOff > 0 ? '+' : '') + jiOff.toFixed(1) + '¢)' : '');
+  txt('chord55Note', ST55.chord.note);
+  txt('chord55Et', far ? '화음 밖 (' + (et >= 0 ? '+' : '') + Math.round(et) + '¢)' : (Math.abs(et) < 1 ? '±0' : (et >= 0 ? '+' : '') + et.toFixed(1)) + '¢');
+  txt('chord55Ji', far ? '—' : (Math.abs(ji) < 1 ? '±0' : (ji >= 0 ? '+' : '') + ji.toFixed(1)) + '¢');
+  txt('chord55Ref', ST55.chord.ref);
+  st55Tone($('chord55Et'), far ? 'soft' : Math.abs(et) <= 10 ? 'good' : Math.abs(et) <= 25 ? 'soft' : 'warn');
+  st55Tone($('chord55Ji'), far ? 'soft' : Math.abs(ji) <= 10 ? 'good' : Math.abs(ji) <= 25 ? 'soft' : 'warn');
+  if (badge) {
+    badge.textContent = far ? '화음 밖' : Math.abs(et) <= 10 ? '맞음' : et > 0 ? '샤프' : '플랫';
+    badge.classList.remove('ghost');
+  }
+  chord55Draw();
+}
+function chord55Draw() {
+  const c = st55Canvas('chord55Canvas');
+  if (!c) return;
+  const { g, w, h } = c;
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(6,17,26,0.95)';
+  g.fillRect(0, 0, w, h);
+  const padL = 12, padR = 12;
+  const IW = w - padL - padR;
+  const cy = h * 0.52;
+  const xOf = (cents) => padL + clamp((cents + 50) / 100, 0, 1) * IW;
+  g.strokeStyle = 'rgba(255,255,255,0.10)';
+  g.lineWidth = 1;
+  for (let cts = -50; cts <= 50; cts += 10) {
+    const x = xOf(cts);
+    g.beginPath(); g.moveTo(x, cy - 10); g.lineTo(x, cy + 10); g.stroke();
+    g.fillStyle = 'rgba(190,225,235,0.45)';
+    g.font = '7.5px "JetBrains Mono", monospace';
+    g.textAlign = 'center';
+    g.fillText((cts > 0 ? '+' : '') + cts, x, cy + 22);
+  }
+  g.fillStyle = 'rgba(94,234,212,0.07)';
+  g.fillRect(xOf(-10), cy - 18, xOf(10) - xOf(-10), 36);
+  g.strokeStyle = 'rgba(94,234,212,0.35)';
+  g.setLineDash([2, 3]);
+  g.beginPath(); g.moveTo(xOf(-10), cy - 24); g.lineTo(xOf(-10), cy + 16); g.moveTo(xOf(10), cy - 24); g.lineTo(xOf(10), cy + 16); g.stroke();
+  g.setLineDash([]);
+  const et = ST55.chord.et, ji = ST55.chord.ji;
+  if (et != null) {
+    const xe = xOf(clamp(et, -50, 50));
+    g.fillStyle = '#5eead4';
+    g.beginPath(); g.moveTo(xe, cy - 12); g.lineTo(xe - 4, cy - 20); g.lineTo(xe + 4, cy - 20); g.closePath(); g.fill();
+    g.strokeStyle = '#5eead4';
+    g.lineWidth = 2;
+    g.beginPath(); g.moveTo(xe, cy - 26); g.lineTo(xe, cy + 26); g.stroke();
+  }
+  if (ji != null) {
+    const xj = xOf(clamp(ji, -50, 50));
+    g.strokeStyle = 'rgba(251,191,36,0.9)';
+    g.lineWidth = 2;
+    g.setLineDash([4, 3]);
+    g.beginPath(); g.moveTo(xj, cy - 22); g.lineTo(xj, cy + 22); g.stroke();
+    g.setLineDash([]);
+    g.fillStyle = 'rgba(251,191,36,0.95)';
+    g.beginPath(); g.arc(xj, cy + 14, 2.6, 0, TAU); g.fill();
+  }
+  g.fillStyle = 'rgba(94,234,212,0.9)';
+  g.font = '600 8px Pretendard, system-ui, sans-serif';
+  g.textAlign = 'left';
+  g.fillText('ET', padL, 10);
+  g.fillStyle = 'rgba(251,191,36,0.9)';
+  g.fillText('JI', padL + 19, 10);
+  g.fillStyle = 'rgba(190,225,235,0.5)';
+  g.textAlign = 'right';
+  g.fillText('−50¢', w - padR, 10);
+  g.textAlign = 'left';
+  g.fillText('+50¢', padL, h - 3);
+}
+
+/* ---------------- 피치 리본 ---------------- */
+const RIB55_STEPS = [0, 2, 4, 5, 7, 5, 4, 2, 0];
+function ribbon55Start() {
+  const base = Math.round(freqToMidi(voiceType().primoC || 233)) - 7;
+  const sel = $('ribbon55Tempo');
+  const step = sel ? parseFloat(sel.value) || 0.55 : 0.55;
+  ST55.ribbon = {
+    on: true, t0: performance.now(), elapsed: 0, base,
+    seq: RIB55_STEPS.map((s) => base + s), step, hist: [], good: 0, total: 0,
+  };
+  txt('ribbon55Badge', '진행 중');
+  ribbon55Draw();
+}
+function ribbon55Stop(msg) {
+  const r = ST55.ribbon;
+  if (r.on) r.elapsed = (performance.now() - r.t0) / 1000;
+  r.on = false;
+  txt('ribbon55Badge', msg || '대기');
+  if (r.total) txt('ribbon55Score', Math.round((r.good / r.total) * 100) + '%');
+  ribbon55Draw();
+}
+function ribbon55Tick() {
+  const r = ST55.ribbon;
+  if (!r.on) return;
+  r.elapsed = (performance.now() - r.t0) / 1000;
+  const idx = Math.floor(r.elapsed / r.step);
+  if (idx >= r.seq.length) {
+    ribbon55Stop('완료');
+    const pct = r.total ? Math.round((r.good / r.total) * 100) : 0;
+    txt('ribbon55Score', pct + '%');
+    st55Tone($('ribbon55Score'), pct >= 80 ? 'good' : pct >= 60 ? 'soft' : 'warn');
+    st55Beep(990, 0.16, 0.05);
+    return;
+  }
+  const target = midiToFreq(r.seq[idx]);
+  const hz = st55NowHz();
+  txt('ribbon55Target', noteLabel(target));
+  txt('ribbon55Mine', hz > 0 ? noteLabel(hz) : '—');
+  txt('ribbon55Step', (idx + 1) + ' / ' + r.seq.length);
+  if (hz > 0) {
+    const cts = 1200 * Math.log2(hz / target);
+    r.hist.push({ t: r.elapsed, hz });
+    if (r.hist.length > 400) r.hist.shift();
+    if (Math.abs(cts) < 900) {
+      r.total++;
+      if (Math.abs(cts) <= 50) r.good++;
+      txt('ribbon55Score', Math.round((r.good / Math.max(1, r.total)) * 100) + '%');
+    }
+  }
+  ribbon55Draw();
+}
+function ribbon55Draw() {
+  const c = st55Canvas('ribbon55Canvas');
+  if (!c) return;
+  const { g, w, h } = c;
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(6,17,26,0.95)';
+  g.fillRect(0, 0, w, h);
+  const r = ST55.ribbon;
+  const seq = r.seq.length ? r.seq : RIB55_STEPS.map((s) => (r.base || 51) + s);
+  const step = r.step || 0.55;
+  const total = seq.length * step;
+  const el = r.on ? (performance.now() - r.t0) / 1000 : (r.elapsed || 0);
+  const win = 5.5;
+  const t0v = Math.max(0, el - 1.4);
+  const padL = 6, padR = 6, padT = 8, padB = 8;
+  const IW = w - padL - padR, IH = h - padT - padB;
+  const xOf = (t) => padL + ((t - t0v) / win) * IW;
+  const lo = Math.min(...seq) - 2, hi = Math.max(...seq) + 2;
+  const yOf = (m) => padT + (1 - clamp((m - lo) / Math.max(1, hi - lo), 0, 1)) * IH;
+  /* 목표 리본 */
+  g.lineWidth = Math.max(8, IH * 0.22);
+  g.strokeStyle = 'rgba(94,234,212,0.13)';
+  g.lineCap = 'round';
+  for (let i = 0; i < seq.length; i++) {
+    const xa = xOf(i * step), xb = xOf((i + 1) * step);
+    if (xb < padL || xa > w - padR) continue;
+    const y = yOf(seq[i]);
+    g.beginPath(); g.moveTo(Math.max(padL, xa), y); g.lineTo(Math.min(w - padR, xb), y); g.stroke();
+  }
+  g.strokeStyle = 'rgba(94,234,212,0.55)';
+  g.lineWidth = 1.4;
+  for (let i = 0; i < seq.length; i++) {
+    const xa = xOf(i * step), xb = xOf((i + 1) * step);
+    const y = yOf(seq[i]);
+    g.beginPath(); g.moveTo(xa, y); g.lineTo(xb, y); g.stroke();
+  }
+  /* 내 F0 궤적 */
+  if (r.hist.length > 1) {
+    g.beginPath();
+    let first = true;
+    for (const p of r.hist) {
+      if (p.t < t0v - 0.02) continue;
+      const x = xOf(p.t);
+      if (x < padL || x > w - padR) continue;
+      const y = yOf(freqToMidi(p.hz));
+      if (first) { g.moveTo(x, y); first = false; } else g.lineTo(x, y);
+    }
+    g.strokeStyle = 'rgba(147,197,253,0.95)';
+    g.lineWidth = 2;
+    g.stroke();
+  }
+  /* 플레이헤드 */
+  const px = xOf(el);
+  if (px >= padL && px <= w - padR) {
+    g.strokeStyle = 'rgba(251,191,36,0.85)';
+    g.lineWidth = 1.2;
+    g.setLineDash([3, 3]);
+    g.beginPath(); g.moveTo(px, padT); g.lineTo(px, padT + IH); g.stroke();
+    g.setLineDash([]);
+  }
+  /* 오차 띠 표시 */
+  const idx = Math.floor(el / step);
+  if (idx < seq.length) {
+    const target = midiToFreq(seq[idx]);
+    const hz = st55NowHz();
+    if (hz > 0) {
+      const cts = 1200 * Math.log2(hz / target);
+      g.fillStyle = Math.abs(cts) <= 50 ? 'rgba(52,211,153,0.95)' : 'rgba(251,146,60,0.95)';
+      g.font = '700 9px "JetBrains Mono", monospace';
+      g.textAlign = 'left';
+      g.fillText((cts >= 0 ? '+' : '') + Math.round(cts) + '¢', padL + 2, h - 2);
+    }
+  }
+}
+
+/* ---------------- 베스트 테이크 비교 ---------------- */
+function st55SaveBest() {
+  const L = S.live;
+  if (!L.specAvg || !L.specAvgBinHz) {
+    txt('best55Badge', '먼저 소리를 내 주세요');
+    return;
+  }
+  const s = L.v5s;
+  const vb = L.summary && L.summary.vib ? L.summary.vib : null;
+  ST55.best = {
+    env: Float32Array.from(L.specAvg),
+    binHz: L.specAvgBinHz,
+    cq: s ? s.cq : null,
+    nasal: s ? s.nasal : null,
+    vib: vb ? { rate: vb.rate, depth: vb.depth } : null,
+    at: Date.now(),
+    note: st55NowHz() > 0 ? noteLabel(st55NowHz()) : '',
+  };
+  st55Save();
+  st55PaintBest();
+  try { drawSpectrum(); } catch (e) { /* ignore */ }
+}
+function st55PaintBest() {
+  const b = ST55.best;
+  const box = $('bestCmp55');
+  if (!box) return;
+  if (!b) {
+    box.hidden = true;
+    txt('best55Badge', '없음');
+    txt('best55Cq', '—'); txt('best55Nas', '—'); txt('best55Vib', '—'); txt('best55At', '—');
+    return;
+  }
+  box.hidden = false;
+  txt('best55Badge', '저장됨');
+  txt('best55Cq', b.cq == null ? '—' : Math.round(b.cq) + '%');
+  txt('best55Nas', b.nasal == null ? '—' : Math.round(b.nasal) + '%');
+  txt('best55Vib', b.vib ? b.vib.rate.toFixed(1) + 'Hz · ±' + Math.round(b.vib.depth) + '¢' : '—');
+  const d = new Date(b.at);
+  const p2 = (n) => (n < 10 ? '0' : '') + n;
+  txt('best55At', p2(d.getMonth() + 1) + '/' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + (b.note ? ' · ' + b.note : ''));
+  const s = S.live.v5s;
+  if (s) {
+    const dc = Math.round(s.cq - (b.cq == null ? s.cq : b.cq));
+    const dn = Math.round(s.nasal - (b.nasal == null ? s.nasal : b.nasal));
+    const el = $('bcCq55'), eN = $('bcNas55'), eV = $('bcVib55');
+    if (el) {
+      el.textContent = 'CQ ' + (dc >= 0 ? '+' : '') + dc + '%p';
+      el.className = 'bc ' + (Math.abs(dc) <= 5 ? 'good' : 'warn');
+    }
+    if (eN) {
+      eN.textContent = '비음 ' + (dn >= 0 ? '+' : '') + dn + '%p';
+      eN.className = 'bc ' + (dn <= 0 ? 'good' : 'warn');
+    }
+    if (eV) {
+      const vb = S.live.summary && S.live.summary.vib ? S.live.summary.vib : null;
+      eV.textContent = '비브라토 ' + (vb ? '±' + Math.round(vb.depth) + '¢' : '—');
+      eV.className = 'bc';
+    }
+  }
+}
+function st55DrawBest(g, m) {
+  const b = ST55.best;
+  if (!b || !b.env || !b.binHz) return;
+  const env = b.env;
+  g.beginPath();
+  let first = true;
+  for (let x = 0; x <= m.IW; x++) {
+    const f = m.fMin * Math.pow(m.fMax / m.fMin, x / m.IW);
+    const bi = clamp(Math.round(f / b.binHz), 1, env.length - 2);
+    const y = m.yOf(env[bi]);
+    if (first) { g.moveTo(m.padL + x, y); first = false; } else g.lineTo(m.padL + x, y);
+  }
+  g.strokeStyle = 'rgba(251,191,36,0.85)';
+  g.lineWidth = 1.6;
+  g.setLineDash([5, 4]);
+  g.stroke();
+  g.setLineDash([]);
+  g.fillStyle = 'rgba(251,191,36,0.9)';
+  g.font = '600 8px Pretendard, system-ui, sans-serif';
+  g.textAlign = 'right';
+  g.fillText('베스트 테이크', m.padL + m.IW - 2, m.padT + 10);
+}
+
+/* ---------------- 방·마이크 캘리브레이션 ---------------- */
+function cal55Start() {
+  if (!st55Live()) {
+    txt('cal55Msg', '실시간 분석을 먼저 켜 주세요 · 켠 뒤 2초간 평상시 볼륨으로 [아]—');
+    return;
+  }
+  ST55.cal.active = true;
+  ST55.cal.t0 = performance.now();
+  ST55.cal.inDbs = [];
+  ST55.cal.levels = [];
+  txt('cal55State', '측정 중…');
+  txt('cal55Msg', '2초간 평상시 볼륨으로 [아]— 하고 이어 불러 주세요…');
+}
+function cal55Tick(nowIn) {
+  const c = ST55.cal;
+  if (!c.active) return;
+  const now = performance.now();
+  const L = S.live;
+  if (L.inDb != null && isFinite(L.inDb)) c.inDbs.push(L.inDb);
+  const f = L.frames && L.frames.length ? L.frames[L.frames.length - 1] : null;
+  if (f && f.voiced && f.level > 0) c.levels.push(f.level);
+  if (now - c.t0 < 2400) return;
+  c.active = false;
+  if (c.inDbs.length < 3) {
+    txt('cal55State', '다시 시도');
+    txt('cal55Msg', '소리가 거의 들어오지 않았어요 · 마이크를 확인하고 다시 눌러 주세요');
+    return;
+  }
+  const sorted = c.inDbs.slice().sort((a, b) => a - b);
+  const floorDb = sorted[Math.floor(sorted.length * 0.2)];
+  const floor = Math.pow(10, floorDb / 20);
+  const medLevels = c.levels.length ? median(c.levels) : 0;
+  const rawMed = medLevels / Math.max(0.2, (L.inputGain || 1));
+  const gain = rawMed > 1e-4 ? clamp(0.06 / rawMed, 0.4, 4) : 1;
+  /* floor는 보정 전 게인으로 잰 값이라, 새 게인 기준으로 환산해 둔다 */
+  const oldGain = L.inputGain || 1;
+  c.floor = clamp(floor * (gain / oldGain) * 0.9, 1e-5, 0.02);
+  c.gain = gain;
+  c.at = Date.now();
+  st55ApplyCal();
+  st55Save();
+  txt('cal55State', '보정됨');
+  txt('cal55Floor', Math.round(20 * Math.log10(Math.max(1e-7, c.floor))) + ' dB');
+  txt('cal55Gain', '×' + c.gain.toFixed(2));
+  txt('cal55Msg', '보정 완료 · 배경 소음 바닥과 입력 게인을 이 기기에 기억합니다 (' + (c.gain >= 1 ? '입력이 작아' : '입력이 커서') + ' ×' + c.gain.toFixed(2) + ')');
+}
+function st55ApplyCal() {
+  const L = S.live;
+  if (ST55.cal.floor > 0) L.noiseFloor = clamp(ST55.cal.floor, 1e-5, 0.02);
+  L.gateMul = 2.2;
+  L.inputGain = clamp(ST55.cal.gain || 1, 0.4, 4);
+}
+
+/* ---------------- 이어폰 모니터링 ---------------- */
+let MON55 = null;
+function st55MonitorAttach() {
+  st55ApplyCal();
+  const L = S.live;
+  if (!st55Live() || !actx || !L.lp) return;
+  try {
+    if (!MON55) {
+      const out = actx.createGain();
+      out.gain.value = 0;
+      const eq = actx.createBiquadFilter();
+      eq.type = 'peaking';
+      eq.frequency.value = 3000;
+      eq.Q.value = 1.15;
+      eq.gain.value = 4.5;
+      L.lp.connect(eq);
+      eq.connect(out);
+      out.connect(actx.destination);
+      MON55 = { out, eq };
+    }
+    MON55.out.gain.value = ST55.monitor ? 0.85 : 0;
+  } catch (e) { MON55 = null; }
+}
+function st55MonitorDetach() { MON55 = null; }
+function st55MonitorToggle(on) {
+  ST55.monitor = !!on;
+  const b = $('mon55Toggle');
+  if (b) { b.setAttribute('aria-pressed', ST55.monitor ? 'true' : 'false'); b.classList.toggle('is-on', ST55.monitor); }
+  txt('mon55Badge', ST55.monitor ? '켜짐' : '꺼짐');
+  const st = $('mon55State');
+  if (st) {
+    st.textContent = ST55.monitor ? '켜짐 · 3kHz +4.5dB' : '꺼짐 · 기본';
+    st.className = ST55.monitor ? 'good' : '';
+  }
+  if (!st55Live()) {
+    txt('cal55Msg', ST55.monitor ? '실시간 분석을 켜면 이어폰으로 내 울림이 들립니다 · 스피커에서는 하울링에 주의하세요' : '모니터링은 이어폰에서 내 울림만 또렷하게 들려 줍니다.');
+    st55Save();
+    return;
+  }
+  st55MonitorAttach();
+  txt('cal55Msg', ST55.monitor
+    ? '🎧 모니터링 켜짐 · 이어폰에서 2.5–3.5kHz 가수 포먼트가 +4.5dB로 들립니다'
+    : '모니터링 꺼짐 · 이어폰에서만 켜세요(스피커는 하울링 위험)');
+  st55Save();
+}
+
+/* ---------------- 성대 피로도 ---------------- */
+function fatigue55Tick(now) {
+  if (now - (ST55.fatigue.at || 0) < 1800) return;
+  ST55.fatigue.at = now;
+  const L = S.live;
+  const box = $('fatigue55Badge');
+  const core = $('fatigueBadge55');
+  if (!st55Live() || !L.frames.length) {
+    if (box) { box.textContent = '—'; box.classList.add('ghost'); box.classList.remove('tone-warn'); }
+    if (core) { core.textContent = '피로도 —'; core.classList.add('ghost'); st55Tone(core, null); }
+    txt('fatigue55Bar', '');
+    const bar = $('fatigue55Bar');
+    if (bar) { bar.style.width = '0%'; bar.className = ''; }
+    txt('fatigue55Min', '—'); txt('fatigue55Hnr', '—'); txt('fatigue55Jit', '—'); txt('fatigue55Msg', '실시간 분석을 켜면 세션 누적 피로를 봅니다');
+    return;
+  }
+  const mins = (performance.now() - (L.t0 || performance.now())) / 60000;
+  const voiced = L.frames.filter((f) => f.voiced && f.h1h2 != null);
+  const recent = voiced.filter((f) => f.t > L.now - 12);
+  const base = voiced.filter((f) => f.t > L.now - 95 && f.t < L.now - 45);
+  const hnrNow = recent.length >= 4 ? median(recent.map((f) => f.h1h2)) : null;
+  const hnrBase = base.length >= 4 ? median(base.map((f) => f.h1h2)) : null;
+  const drop = hnrNow != null && hnrBase != null ? hnrBase - hnrNow : null;
+  const ten = S.ev && S.ev.tension ? S.ev.tension : null;
+  const jit = ten ? ten.jitter : null;
+  const shim = ten ? ten.shim : null;
+  let score = 0;
+  score += clamp((mins - 6) / 44, 0, 1) * 46;
+  if (drop != null) score += clamp(drop / 8, 0, 1) * 22;
+  if (jit != null) score += clamp((jit - 24) / 26, 0, 1) * 18;
+  if (shim != null) score += clamp((shim - 0.22) / 0.35, 0, 1) * 14;
+  score = Math.round(clamp(score, 0, 100));
+  let label = '정상';
+  let cls = '';
+  if (score >= 72) { label = '휴식 권장'; cls = 'warn'; }
+  else if (score >= 50) { label = '주의 · 쉬어가기'; cls = 'soft'; }
+  else if (score >= 30) { label = '조금 피로'; cls = 'soft'; }
+  ST55.fatigue.score = score;
+  ST55.fatigue.label = label;
+  ST55.fatigue.drop = drop;
+  ST55.fatigue.jit = jit;
+  if (box) {
+    box.textContent = label;
+    box.classList.remove('ghost');
+    st55Tone(box, cls === 'warn' ? 'warn' : cls === 'soft' ? 'soft' : 'good');
+  }
+  if (core) {
+    core.textContent = '피로 ' + label;
+    core.classList.remove('ghost');
+    st55Tone(core, cls === 'warn' ? 'warn' : cls === 'soft' ? 'soft' : 'good');
+  }
+  const bar = $('fatigue55Bar');
+  if (bar) {
+    bar.style.width = score + '%';
+    bar.className = cls;
+  }
+  txt('fatigue55Min', mins < 1 ? '1분 미만' : mins.toFixed(1) + '분');
+  txt('fatigue55Hnr', drop == null ? '—' : (drop >= 0 ? '−' : '+') + Math.abs(drop).toFixed(1) + ' dB');
+  txt('fatigue55Jit', jit == null ? '—' : '±' + Math.round(jit) + '¢ · ' + Math.round((shim || 0) * 100) + '%');
+  txt('fatigue55Msg', score >= 72 ? '5분 쉬고 물을 마시세요' : score >= 50 ? '한 곡 쉬고 다시' : score >= 30 ? '프레이즈 사이 숨 고르기' : '괜찮아요');
+  const badge2 = $('fatigue55Badge');
+  if (badge2) st55Tone(badge2, cls === 'warn' ? 'warn' : cls === 'soft' ? 'soft' : 'good');
+}
+
+/* ---------------- 스테이지 HUD ---------------- */
+function hud55Toggle(on) {
+  const box = $('stageHud55');
+  if (!box) return;
+  const show = on === undefined ? box.hidden : !!on;
+  box.hidden = !show;
+  document.body.classList.toggle('hud55-on', show);
+  const b = $('btnHud55');
+  if (b) {
+    b.setAttribute('aria-pressed', show ? 'true' : 'false');
+    b.classList.toggle('is-active', show);
+  }
+  hud55Paint();
+}
+function hud55Paint() {
+  const box = $('stageHud55');
+  if (!box || box.hidden) return;
+  const hz = st55NowHz();
+  const ev = S.ev;
+  txt('shNote', hz > 0 ? noteLabel(hz) : '—');
+  let cents = null;
+  if (hz > 0) cents = Math.round(1200 * Math.log2(hz / midiToFreq(Math.round(freqToMidi(hz)))));
+  txt('shCents', cents == null ? '—' : (cents >= 0 ? '+' : '') + cents + '¢');
+  const s = S.live.v5s;
+  const fresh = s && S.live.v5At && performance.now() - S.live.v5At < 1500;
+  txt('shCq', fresh ? Math.round(s.cq) + '%' : '—');
+  txt('shNas', fresh ? Math.round(s.nasal) + '%' : '—');
+  const db = st55NowDb();
+  txt('shDb', db == null ? '—' : Math.round(db) + ' dB');
+  const fr55 = S.analysis ? frameAt(S.playhead) : null;
+  if (db == null && fr55 && fr55.level > 0) txt('shDb', Math.round(20 * Math.log10(Math.max(1e-7, fr55.level))) + ' dB');
+  let rx = '';
+  if (DRILL.lastItems && DRILL.lastItems.length) rx = DRILL.lastItems[0].title + ' · ' + DRILL.lastItems[0].cue;
+  else if (ev && ev.f0 > 0) rx = coachLine(ev).text;
+  if (!rx) rx = '실시간 분석을 켜고 소리를 내면 한 줄 처방이 큼직하게 나옵니다';
+  txt('shRx', rx.length > 120 ? rx.slice(0, 118) + '…' : rx);
+}
+
+/* ---------------- 가사·아리아 메모장 ---------------- */
+function lyric55Render() {
+  const box = $('lyric55Rows');
+  if (!box) return;
+  box.innerHTML = '';
+  ST55.lyrics.forEach((row, i) => {
+    const d = document.createElement('div');
+    d.className = 'lyric55-row';
+    const a = document.createElement('input');
+    a.type = 'text'; a.value = row.line || ''; a.placeholder = '구절 · 예: Nel…';
+    a.setAttribute('aria-label', '가사 구절 ' + (i + 1));
+    a.addEventListener('input', () => { ST55.lyrics[i].line = a.value; });
+    const b = document.createElement('input');
+    b.type = 'text'; b.value = row.memo || ''; b.placeholder = '메모 · 예: 연구개 들기';
+    b.setAttribute('aria-label', '메모 ' + (i + 1));
+    b.addEventListener('input', () => { ST55.lyrics[i].memo = b.value; });
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'del'; x.textContent = '✕'; x.setAttribute('aria-label', '구절 ' + (i + 1) + ' 지우기');
+    x.addEventListener('click', () => {
+      ST55.lyrics.splice(i, 1);
+      if (!ST55.lyrics.length) ST55.lyrics.push({ line: '', memo: '' });
+      lyric55Render();
+    });
+    d.appendChild(a); d.appendChild(b); d.appendChild(x);
+    box.appendChild(d);
+  });
+  txt('lyric55Badge', ST55.lyrics.filter((r) => r.line || r.memo).length + '구절');
+}
+function lyric55Save() {
+  const clean = ST55.lyrics.filter((r) => (r.line || '').trim() || (r.memo || '').trim());
+  ST55.lyrics = clean.length ? clean : [{ line: '', memo: '' }];
+  try { localStorage.setItem(LYR55_KEY, JSON.stringify(ST55.lyrics)); } catch (e) { /* ignore */ }
+  txt('lyric55Msg', '저장됨 · 이 기기에만');
+  setTimeout(() => { if ($('lyric55Msg')) $('lyric55Msg').textContent = ''; }, 1800);
+  lyric55Render();
+}
+function lyric55Add() {
+  ST55.lyrics.push({ line: '', memo: '' });
+  lyric55Render();
+  const box = $('lyric55Rows');
+  if (box && box.lastElementChild) {
+    const inp = box.lastElementChild.querySelector('input');
+    if (inp) inp.focus();
+  }
+}
+
+/* ---------------- 반주 리모컨 ---------------- */
+function pnRemPaint() {
+  txt('pnRem55BpmVal', String(PN.bpm));
+  txt('pnRem55Badge', PN.bpm + ' BPM');
+  txt('pnRem55Trans', (ST55.pnTrans >= 0 ? '+' : '') + ST55.pnTrans);
+  txt('pnRem55Key', pnKeyLabel());
+  txt('pnRem55Pat', PN.pattern === 'arp1358' ? '아르페지오 1-3-5-8' : '5음 스케일');
+  const s = $('pnRem55Bpm');
+  if (s && parseInt(s.value, 10) !== PN.bpm) s.value = String(PN.bpm);
+}
+function pnRemBpm(v) {
+  PN.bpm = clamp(Math.round(v), 60, 140);
+  if (PN.on) { pnStop('템포 변경'); pnStartRun(true); }
+  pnRemPaint();
+}
+function pnRemTrans(d) {
+  if (!ST55.pnBase) ST55.pnBase = PN.key;
+  ST55.pnTrans = clamp((ST55.pnTrans || 0) + d, -12, 12);
+  PN.key = pnClampKey(ST55.pnBase + ST55.pnTrans);
+  txt('pnKey', pnKeyLabel());
+  if (PN.on) { pnStop('조옮김'); pnStartRun(true); }
+  pnRemPaint();
+  st55Save();
+}
+
+/* ---------------- 카메라 분석 + ---------------- */
+const CP55 = { cv: null, g: null };
+function cp55Pixels(roi) {
+  const v = $('camVideo');
+  if (!v || v.readyState < 2) return null;
+  if (!CP55.cv) {
+    CP55.cv = document.createElement('canvas');
+    CP55.cv.width = 96; CP55.cv.height = 72;
+    CP55.g = CP55.cv.getContext('2d', { willReadFrequently: true });
+  }
+  const g = CP55.g;
+  if (!g) return null;
+  try { g.drawImage(v, 0, 0, 96, 72); } catch (e) { return null; }
+  const W = 96, H = 72;
+  const x0 = clamp(Math.floor(roi.x0 * W), 0, W - 4);
+  const x1 = clamp(Math.ceil(roi.x1 * W), x0 + 3, W - 1);
+  const y0 = clamp(Math.floor(roi.y0 * H), 0, H - 4);
+  const y1 = clamp(Math.ceil(roi.y1 * H), y0 + 3, H - 1);
+  let data = null;
+  try { data = g.getImageData(x0, y0, x1 - x0, y1 - y0).data; } catch (e) { return null; }
+  const ww = x1 - x0, hh = y1 - y0;
+  const lum = new Float32Array(ww * hh);
+  let sum = 0;
+  for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+    const l = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+    lum[p] = l;
+    sum += l;
+  }
+  const mean = sum / (ww * hh);
+  let edge = 0, n = 0;
+  for (let y = 1; y < hh; y++) {
+    for (let x = 0; x < ww; x++) {
+      edge += Math.abs(lum[y * ww + x] - lum[(y - 1) * ww + x]);
+      n++;
+    }
+  }
+  edge = n ? edge / n : 0;
+  let dark = 0;
+  for (let i = 0; i < lum.length; i++) if (lum[i] < 62) dark++;
+  let up = 0, upN = 0, low = 0, lowN = 0;
+  for (let y = 0; y < hh; y++) {
+    for (let x = 0; x < ww; x++) {
+      const l = lum[y * ww + x];
+      if (y < hh / 2) { up += l; upN++; } else { low += l; lowN++; }
+    }
+  }
+  return {
+    mean, edge,
+    dark: lum.length ? dark / lum.length : 0,
+    up: upN ? up / upN : 0,
+    low: lowN ? low / lowN : 0,
+    w: ww, h: hh,
+  };
+}
+function camPlusAfter(now) {
+  if (!CAM.on || !CAM.lastLm) return;
+  if (now - (CAM.plusAt || 0) < 110) return;
+  CAM.plusAt = now;
+  const lm = CAM.lastLm;
+  const v = $('camVideo');
+  const vw = (v && v.videoWidth) || 640, vh = (v && v.videoHeight) || 480;
+  const ar = vw > 0 ? vh / vw : 1;
+  const P = (i) => {
+    const p = lm[i] || { x: 0.5, y: 0.5 };
+    return { x: p.x, y: p.y * ar };
+  };
+  const eL = P(33), eR = P(263);
+  const roll = Math.atan2(eR.y - eL.y, eR.x - eL.x);
+  const cr = Math.cos(-roll), sr = Math.sin(-roll);
+  const cx = (eL.x + eR.x) / 2, cy = (eL.y + eR.y) / 2;
+  const R = (i) => {
+    const p = P(i);
+    const x = p.x - cx, y = p.y - cy;
+    return { x: cx + x * cr - y * sr, y: cy + x * sr + y * cr };
+  };
+  const cL = R(61), cR2 = R(291), cbL = R(116), cbR = R(345);
+  const faceW = Math.max(0.05, Math.hypot(R(345).x - R(116).x, R(345).y - R(116).y));
+  const cornerPct = Math.abs(cL.y - cR2.y) / faceW * 100;
+  const cheekPct = Math.abs(cbL.y - cbR.y) / faceW * 100;
+  const midX = cx;
+  const widthPct = Math.abs(Math.abs(midX - cL.x) - Math.abs(cR2.x - midX)) / faceW * 100;
+  const asym = Math.round(clamp(cornerPct * 5 + cheekPct * 3 + widthPct * 2, 0, 100));
+  /* 목·어깨 ROI: 턱 아래 고정 비율 */
+  const chin = P(152);
+  const mouthW = Math.max(0.04, Math.hypot(P(291).x - P(61).x, P(291).y - P(61).y));
+  const roi = {
+    x0: clamp(chin.x - mouthW * 1.15, 0.01, 0.98),
+    x1: clamp(chin.x + mouthW * 1.15, 0.02, 0.99),
+    y0: clamp(P(152).y / ar + 0.015, 0.01, 0.97),
+    y1: clamp(P(152).y / ar + 0.16, 0.03, 0.995),
+  };
+  const px = cp55Pixels(roi);
+  let neck = null;
+  if (px) {
+    if (CAM.neckBase == null) CAM.neckBase = px.edge;
+    else CAM.neckBase = CAM.neckBase * 0.97 + px.edge * 0.03;
+    const rel = px.edge / Math.max(1e-3, CAM.neckBase) - 1;
+    const lift = CAM.sm ? clamp((CAM.sm.pitch - (CAM.ref ? CAM.ref.m.pitch : CAM.sm.pitch)) / 12, -0.5, 1) : 0;
+    neck = Math.round(clamp(rel * 150 + Math.max(0, lift) * 26, 0, 100));
+  }
+  /* 입안 개방·혀 앞쪽 추정: 입 안쪽 픽셀 밝기 */
+  const mL = P(61), mR = P(291), lU = P(13), lL = P(14);
+  const mroi = {
+    x0: clamp(Math.min(mL.x, mR.x) + Math.abs(mR.x - mL.x) * 0.18, 0.01, 0.97),
+    x1: clamp(Math.max(mL.x, mR.x) - Math.abs(mR.x - mL.x) * 0.18, 0.02, 0.99),
+    y0: clamp(Math.min(lU.y, lL.y) / ar + 0.004, 0.01, 0.97),
+    y1: clamp(Math.max(lU.y, lL.y) / ar - 0.004, 0.02, 0.99),
+  };
+  const mp = (mroi.x1 > mroi.x0 && mroi.y1 > mroi.y0) ? cp55Pixels(mroi) : null;
+  /* 입 벌림 면적(랜드마크 세로/가로)을 권장 개구도와 비교 — 개방 % */
+  const smNow = CAM.sm || CAM.raw;
+  const mouthOpen = smNow && smNow.mouthRatio > 0
+    ? Math.round(clamp((smNow.mouthRatio / Math.max(0.06, camMouthTarget())) * 100, 0, 100))
+    : null;
+  /* 입 안 아래쪽이 위쪽보다 밝으면 혀 앞쪽이 올라와 보이는 것으로 본다(픽셀 추정) */
+  const tongue = mp ? Math.round(clamp((mp.low - mp.up + 18) / 36 * 100, 0, 100)) : null;
+  const raw = CAM.raw || CAM.sm;
+  const iod = raw ? raw.iod : 0;
+  let frameTxt = '', frameOk = true;
+  if (raw && Math.abs(raw.roll) > 20) { frameTxt = '고개를 세워 주세요'; frameOk = false; }
+  else if (iod && iod < 0.055) { frameTxt = '조금 더 가까이'; frameOk = false; }
+  else if (iod && iod > 0.24) { frameTxt = '조금 더 멀리'; frameOk = false; }
+  else if (raw && Math.abs(raw.yaw) > 22) { frameTxt = '정면을 봐 주세요'; frameOk = false; }
+  else frameTxt = '좋은 위치';
+  CAM.plus = { asym, neck, roi, mroi, mouthOpen, tongue, frameTxt, frameOk, at: now };
+  if (now - (CAM.plusPaintAt || 0) > 320) {
+    CAM.plusPaintAt = now;
+    camPlusPaint();
+  }
+}
+function camPlusPaint() {
+  const p = CAM.plus;
+  const eS = $('cpSymVal'), eN = $('cpNeckVal'), eF = $('cpFrameVal'), eM = $('cpMouthVal');
+  if (!p) {
+    if (eS) eS.textContent = '—';
+    if (eN) eN.textContent = '—';
+    if (eF) eF.textContent = '—';
+    if (eM) eM.textContent = '—';
+    return;
+  }
+  if (eS) {
+    eS.textContent = p.asym + '%' + (p.asym < 12 ? ' · 균형' : p.asym < 26 ? ' · 살짝' : ' · 한쪽 쏠림');
+    eS.className = p.asym < 12 ? 'good' : p.asym < 26 ? 'soft' : 'warn';
+  }
+  if (eN) {
+    if (p.neck == null) { eN.textContent = '—'; eN.className = ''; }
+    else {
+      eN.textContent = p.neck + '%' + (p.neck < 20 ? ' · 이완' : p.neck < 45 ? ' · 보통' : p.neck < 70 ? ' · 긴장 기미' : ' · 주의');
+      eN.className = p.neck < 20 ? 'good' : p.neck < 45 ? '' : p.neck < 70 ? 'soft' : 'warn';
+    }
+  }
+  if (eF) {
+    eF.textContent = p.frameTxt;
+    eF.className = p.frameOk ? 'good' : 'soft';
+  }
+  if (eM) {
+    if (p.mouthOpen == null) { eM.textContent = '—'; eM.className = ''; }
+    else {
+      eM.textContent = '개방 ' + p.mouthOpen + '% · 혀 앞 ' + p.tongue + '%';
+      eM.className = p.mouthOpen > 55 ? 'good' : 'soft';
+    }
+  }
+}
+function camPlusDraw(g, r, sz) {
+  if (!CAM.on || !CAM.lastLm || !r) return;
+  const F = ST55.camFlags;
+  const map = (p) => ({ x: r.ox + (CAM.mirror ? 1 - p.x : p.x) * r.dw, y: r.oy + p.y * r.dh });
+  const plus = CAM.plus;
+  const u = clamp(r.dw / 34, 0.6, 8);
+  const lm = CAM.lastLm;
+  /* 프레이밍 테두리 */
+  if (F.frame) {
+    const ok = !plus || plus.frameOk;
+    g.strokeStyle = ok ? 'rgba(52,211,153,0.55)' : 'rgba(251,146,60,0.8)';
+    g.lineWidth = 2;
+    g.strokeRect(r.ox + 2, r.oy + 2, Math.max(1, r.dw - 4), Math.max(1, r.dh - 4));
+    if (plus && !plus.frameOk) {
+      g.fillStyle = 'rgba(3,10,16,.72)';
+      const tw = Math.min(r.dw - 8, 130);
+      g.fillRect(r.ox + 6, r.oy + 6, tw, 18);
+      g.fillStyle = 'rgba(254,215,170,.98)';
+      g.font = '700 ' + Math.max(9, Math.min(12, Math.round(r.dw / 26))) + 'px Pretendard, system-ui, sans-serif';
+      g.textAlign = 'left';
+      g.fillText(plus.frameTxt, r.ox + 12, r.oy + 19);
+    }
+  }
+  /* 좌우 대칭 */
+  if (F.sym) {
+    const put = (i, col) => {
+      const p = lm[i]; if (!p) return;
+      const q = map(p);
+      g.beginPath(); g.arc(q.x, q.y, Math.max(2, u * 1.1), 0, TAU);
+      g.fillStyle = col; g.fill();
+    };
+    const col = plus && plus.asym >= 26 ? 'rgba(251,113,133,.95)' : 'rgba(94,234,212,.9)';
+    const cL = map(lm[61]), cR = map(lm[291]);
+    g.strokeStyle = col;
+    g.setLineDash([u * 1.6, u * 1.4]);
+    g.lineWidth = 1;
+    g.beginPath(); g.moveTo(cL.x, cL.y); g.lineTo(cR.x, cR.y); g.stroke();
+    const bL = map(lm[116]), bR = map(lm[345]);
+    g.beginPath(); g.moveTo(bL.x, bL.y); g.lineTo(bR.x, bR.y); g.stroke();
+    g.setLineDash([]);
+    put(61, col); put(291, col); put(116, col); put(345, col);
+  }
+  /* 목·어깨 ROI */
+  if (F.neck && plus && plus.roi) {
+    const a = { x: r.ox + (CAM.mirror ? 1 - plus.roi.x0 : plus.roi.x0) * r.dw, y: r.oy + plus.roi.y0 * r.dh };
+    const b = { x: r.ox + (CAM.mirror ? 1 - plus.roi.x1 : plus.roi.x1) * r.dw, y: r.oy + plus.roi.y1 * r.dh };
+    g.strokeStyle = plus.neck != null && plus.neck >= 70 ? 'rgba(251,113,133,.75)' : 'rgba(147,197,253,.5)';
+    g.setLineDash([u * 1.6, u * 1.4]);
+    g.lineWidth = 1;
+    g.strokeRect(Math.min(a.x, b.x), a.y, Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    g.setLineDash([]);
+  }
+  /* 입안 개방·혀 앞쪽 */
+  if (F.mouth && plus && plus.mroi && plus.mouthOpen != null) {
+    const a = map({ x: plus.mroi.x0, y: plus.mroi.y0 });
+    const b = map({ x: plus.mroi.x1, y: plus.mroi.y1 });
+    g.fillStyle = 'rgba(251,191,36,0.10)';
+    g.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    g.fillStyle = 'rgba(254,243,199,.9)';
+    g.font = '600 ' + Math.max(8, Math.min(11, Math.round(u * 8))) + 'px Pretendard, system-ui, sans-serif';
+    g.textAlign = 'left';
+    g.fillText('개방 ' + plus.mouthOpen + '% · 혀 ' + plus.tongue + '%', Math.min(a.x, b.x), Math.max(10, Math.min(a.y, b.y) - 3));
+  }
+  /* 고스트 미러 */
+  if (F.ghost && ST55.ghost && ST55.ghost.pts && ST55.ghost.pts.length > 2) {
+    g.strokeStyle = 'rgba(255,255,255,0.5)';
+    g.setLineDash([u * 2, u * 1.6]);
+    g.lineWidth = 1.4;
+    g.beginPath();
+    ST55.ghost.pts.forEach((p, i) => {
+      const q = map(p);
+      i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y);
+    });
+    g.stroke();
+    g.setLineDash([]);
+  }
+}
+function cpGhostSet() {
+  if (!CAM.lastLm) {
+    txt('cpGhost55', '카메라를 먼저 켜 주세요');
+    return;
+  }
+  const ids = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 116, 345];
+  const lm = CAM.lastLm;
+  ST55.ghost = { pts: ids.map((i) => ({ x: lm[i] ? lm[i].x : 0.5, y: lm[i] ? lm[i].y : 0.5 })), at: Date.now() };
+  ST55.camFlags.ghost = true;
+  const b = $('cpGhost55');
+  if (b) { b.setAttribute('aria-pressed', 'true'); b.classList.add('is-on'); }
+  txt('cpGhost55', '고스트 켜짐');
+  st55Save();
+}
+function cpToggle(which) {
+  const F = ST55.camFlags;
+  if (which === 'ghost') F.ghost = !F.ghost;
+  else F[which] = !F[which];
+  const btn = { sym: 'cpSym55', neck: 'cpNeck55', frame: 'cpFrame55', mouth: 'cpMouth55', ghost: 'cpGhost55' }[which];
+  const b = btn ? $(btn) : null;
+  if (b) { b.setAttribute('aria-pressed', F[which] ? 'true' : 'false'); b.classList.toggle('is-on', F[which]); }
+  st55Save();
+  try { camDraw(); } catch (e) { /* ignore */ }
+}
+
+/* ---------------- 녹음 다시듣기 (잔향·A-B·0.75배속·동기 타임라인) ---------------- */
+let RECAUD = null;
+function st55Impulse(ctx, seconds, decay) {
+  const len = Math.max(1, Math.floor(ctx.sampleRate * (seconds || 2)));
+  const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = buf.getChannelData(ch);
+    for (let i = 0; i < len; i++) {
+      const t = i / len;
+      const atk = Math.min(1, i / (ctx.sampleRate * 0.012));
+      d[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, decay || 2.6) * atk;
+    }
+  }
+  return buf;
+}
+function rec55Audio() {
+  const v = $('recVideo');
+  if (!v) return null;
+  const ctx = ensureCtx();
+  if (!ctx) return null;
+  if (RECAUD && RECAUD.el === v && RECAUD.ctx === ctx) return RECAUD;
+  try {
+    const src = ctx.createMediaElementSource(v);
+    const dry = ctx.createGain();
+    dry.gain.value = 1;
+    const wet = ctx.createGain();
+    wet.gain.value = 0;
+    const conv = ctx.createConvolver();
+    conv.buffer = st55Impulse(ctx, 2.2, 2.8);
+    src.connect(dry); dry.connect(ctx.destination);
+    src.connect(conv); conv.connect(wet); wet.connect(ctx.destination);
+    RECAUD = { ctx, el: v, src, dry, wet, conv, rev: false };
+  } catch (e) {
+    RECAUD = { ctx, el: v, err: String((e && e.message) || e) };
+    return RECAUD;
+  }
+  return RECAUD;
+}
+function rec55Reverb(on) {
+  const v = $('recVideo');
+  if (!v || !REC.url) { txt('recMsg', '먼저 녹음해 주세요'); return; }
+  const A = rec55Audio();
+  if (!A || A.err || !A.wet) {
+    txt('recMsg', '잔향을 준비하지 못했어요 · 이 브라우저에서 다시 시도해 주세요');
+    return;
+  }
+  A.rev = !!on;
+  try {
+    A.wet.gain.setTargetAtTime(A.rev ? 0.62 : 0, A.ctx.currentTime, 0.06);
+    A.dry.gain.setTargetAtTime(A.rev ? 0.85 : 1, A.ctx.currentTime, 0.06);
+  } catch (e) { /* ignore */ }
+  const b = $('recReverb55');
+  if (b) { b.setAttribute('aria-pressed', A.rev ? 'true' : 'false'); b.classList.toggle('is-on', A.rev); }
+  txt('recAbTxt55', (REC.ab.A != null || REC.ab.B != null ? 'A ' + fmtTime(REC.ab.A || 0) + ' · B ' + fmtTime(REC.ab.B == null ? 0 : REC.ab.B) : 'A — · B —') + (A.rev ? ' · 잔향' : ''));
+}
+function rec55Rate(on) {
+  const v = $('recVideo');
+  if (!v || !REC.url) { txt('recMsg', '먼저 녹음해 주세요'); return; }
+  v.playbackRate = on ? 0.75 : 1;
+  try { v.preservesPitch = true; v.webkitPreservesPitch = true; } catch (e) { /* ignore */ }
+  const b = $('recRate55');
+  if (b) { b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.classList.toggle('is-on', on); }
+  txt('recAbTxt55', '배속 ' + (on ? '0.75×' : '1×'));
+}
+function rec55SetAB(which) {
+  const v = $('recVideo');
+  if (!v || !REC.url) { txt('recMsg', '먼저 녹음해 주세요'); return; }
+  const d = REC.dur || (isFinite(v.duration) ? v.duration : 0);
+  if (which === 'A') REC.ab.A = clamp(v.currentTime || 0, 0, Math.max(0, d - 0.1));
+  else REC.ab.B = clamp(v.currentTime || d, 0.1, d);
+  if (REC.ab.A != null && REC.ab.B != null && REC.ab.B <= REC.ab.A + 0.2) {
+    REC.ab.B = Math.min(d, REC.ab.A + 0.5);
+  }
+  txt('recAbTxt55', 'A ' + fmtTime(REC.ab.A || 0) + ' · B ' + (REC.ab.B == null ? '—' : fmtTime(REC.ab.B)));
+  rec55Draw();
+}
+function rec55Loop(on) {
+  const v = $('recVideo');
+  if (!v || !REC.url) { txt('recMsg', '먼저 녹음해 주세요'); return; }
+  REC.ab.loop = !!on;
+  if (REC.ab.loop) {
+    if (REC.ab.A == null) REC.ab.A = 0;
+    if (REC.ab.B == null) REC.ab.B = REC.dur || (isFinite(v.duration) ? v.duration : 1);
+  }
+  const b = $('recLoop55');
+  if (b) { b.setAttribute('aria-pressed', REC.ab.loop ? 'true' : 'false'); b.classList.toggle('is-on', REC.ab.loop); }
+  txt('recAbTxt55', 'A ' + fmtTime(REC.ab.A || 0) + ' · B ' + (REC.ab.B == null ? '—' : fmtTime(REC.ab.B)) + (REC.ab.loop ? ' · 반복' : ''));
+  rec55Draw();
+}
+function rec55WaveSample(now) {
+  if (!REC.active) return;
+  const L = S.live;
+  if (!L.analyser || !L.buf) return;
+  const t = (now - REC.t0) / 1000;
+  if (t - (REC.lastWave || 0) < 0.045) return;
+  REC.lastWave = t;
+  try { L.analyser.getFloatTimeDomainData(L.buf); } catch (e) { return; }
+  let mn = 0, mx = 0;
+  for (let i = 0; i < L.buf.length; i += 4) {
+    const v = L.buf[i];
+    if (v < mn) mn = v;
+    if (v > mx) mx = v;
+  }
+  if (!REC.wave) REC.wave = [];
+  REC.wave.push({ t, mn, mx });
+  if (REC.wave.length > 2400) REC.wave.shift();
+}
+function st55FrameHook(frame) {
+  if (!REC.active || !frame) return;
+  const t = (performance.now() - REC.t0) / 1000;
+  if (t - (REC.lastSync || 0) < 0.2) return;
+  REC.lastSync = t;
+  if (!REC.sync) REC.sync = [];
+  const s = S.live.v5s;
+  REC.sync.push({ t, cq: s ? s.cq : null, nasal: s ? s.nasal : null, f0: frame.f0 || 0, level: frame.level || 0 });
+  if (REC.sync.length > 500) REC.sync.shift();
+}
+function rec55Tick(now) {
+  const panel = $('recPanel');
+  if (!panel || panel.hidden) return;
+  rec55WaveSample(now);
+  const v = $('recVideo');
+  if (v && !v.paused && REC.ab.loop && REC.ab.A != null && REC.ab.B != null) {
+    if (v.currentTime >= REC.ab.B || v.currentTime < REC.ab.A - 0.35) {
+      try { v.currentTime = REC.ab.A; } catch (e) { /* ignore */ }
+    }
+  }
+  if (now - (REC.lastDraw55 || 0) > 110) {
+    REC.lastDraw55 = now;
+    rec55Draw();
+  }
+}
+function rec55Draw() {
+  const c = st55Canvas('recSyncCanvas55');
+  if (!c) return;
+  const { g, w, h } = c;
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(6,17,26,0.96)';
+  g.fillRect(0, 0, w, h);
+  const v = $('recVideo');
+  const dur = Math.max(0.2, REC.dur || (isFinite(v && v.duration) && v.duration > 0.1 ? v.duration : 0.2));
+  const padL = 4, padR = 4;
+  const IW = w - padL - padR;
+  const waveH = h * 0.42, midY = h * 0.21;
+  const laneY = h * 0.5, laneH = h * 0.26;
+  const fY = h * 0.82, fH = h * 0.16;
+  const xOf = (t) => padL + clamp(t / dur, 0, 1) * IW;
+  g.strokeStyle = 'rgba(255,255,255,0.07)';
+  g.beginPath(); g.moveTo(0, midY); g.lineTo(w, midY); g.stroke();
+  g.fillStyle = 'rgba(120,150,170,0.07)';
+  g.fillRect(padL, laneY, IW, laneH);
+  const wave = REC.wave || [];
+  if (wave.length > 1) {
+    g.strokeStyle = 'rgba(148,190,214,0.75)';
+    g.lineWidth = 1;
+    for (const s of wave) {
+      const x = xOf(s.t);
+      const a = clamp(s.mx, -1, 1), b = clamp(s.mn, -1, 1);
+      g.beginPath();
+      g.moveTo(x, midY - a * waveH / 2);
+      g.lineTo(x, midY - b * waveH / 2);
+      g.stroke();
+    }
+  } else if (REC.active) {
+    g.fillStyle = 'rgba(190,225,235,0.4)';
+    g.font = '9px Pretendard, system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.fillText('파형을 담는 중…', w / 2, midY + 3);
+  }
+  const sync = REC.sync || [];
+  if (sync.length > 1) {
+    const cqPts = sync.filter((s) => s.cq != null);
+    if (cqPts.length > 1) {
+      g.beginPath();
+      cqPts.forEach((s, i) => {
+        const y = laneY + laneH - clamp(s.cq / 100, 0, 1) * laneH;
+        i ? g.lineTo(xOf(s.t), y) : g.moveTo(xOf(s.t), y);
+      });
+      g.strokeStyle = 'rgba(94,234,212,0.95)';
+      g.lineWidth = 1.4;
+      g.stroke();
+    }
+    const nasPts = sync.filter((s) => s.nasal != null);
+    if (nasPts.length > 1) {
+      g.beginPath();
+      nasPts.forEach((s, i) => {
+        const y = laneY + laneH - clamp(s.nasal / 100, 0, 1) * laneH;
+        i ? g.lineTo(xOf(s.t), y) : g.moveTo(xOf(s.t), y);
+      });
+      g.strokeStyle = 'rgba(251,191,36,0.9)';
+      g.lineWidth = 1.2;
+      g.stroke();
+    }
+    const fPts = sync.filter((s) => s.f0 > 0);
+    if (fPts.length > 1) {
+      const lo = Math.min(...fPts.map((s) => s.f0)) * 0.94;
+      const hi = Math.max(...fPts.map((s) => s.f0)) * 1.06;
+      g.beginPath();
+      fPts.forEach((s, i) => {
+        const y = fY + fH - clamp((s.f0 - lo) / Math.max(1, hi - lo), 0, 1) * fH;
+        i ? g.lineTo(xOf(s.t), y) : g.moveTo(xOf(s.t), y);
+      });
+      g.strokeStyle = 'rgba(147,197,253,0.95)';
+      g.lineWidth = 1.2;
+      g.stroke();
+    }
+  }
+  /* A/B 표시 */
+  if (REC.ab && REC.ab.A != null) {
+    const xa = xOf(REC.ab.A);
+    g.strokeStyle = 'rgba(94,234,212,0.8)';
+    g.setLineDash([3, 3]);
+    g.beginPath(); g.moveTo(xa, 0); g.lineTo(xa, h); g.stroke();
+    g.setLineDash([]);
+    g.fillStyle = 'rgba(94,234,212,0.9)';
+    g.font = '700 8px "JetBrains Mono", monospace';
+    g.textAlign = 'left';
+    g.fillText('A', xa + 2, 9);
+  }
+  if (REC.ab && REC.ab.B != null) {
+    const xb = xOf(REC.ab.B);
+    g.strokeStyle = 'rgba(251,113,133,0.8)';
+    g.setLineDash([3, 3]);
+    g.beginPath(); g.moveTo(xb, 0); g.lineTo(xb, h); g.stroke();
+    g.setLineDash([]);
+    g.fillStyle = 'rgba(251,113,133,0.9)';
+    g.font = '700 8px "JetBrains Mono", monospace';
+    g.textAlign = 'left';
+    g.fillText('B', xb + 2, 9);
+  }
+  /* 플레이헤드 */
+  const pt = REC.active ? (performance.now() - REC.t0) / 1000 : (v && isFinite(v.currentTime) ? v.currentTime : 0);
+  const xp = xOf(pt);
+  g.strokeStyle = 'rgba(255,255,255,0.9)';
+  g.lineWidth = 1.4;
+  g.beginPath(); g.moveTo(xp, 0); g.lineTo(xp, h); g.stroke();
+  g.fillStyle = 'rgba(190,225,235,0.55)';
+  g.font = '7.5px "JetBrains Mono", monospace';
+  g.textAlign = 'right';
+  g.fillText(fmtTime(pt) + ' / ' + fmtTime(dur), w - padR, h - 1);
+}
+function rec55Reset() {
+  REC.sync = [];
+  REC.wave = [];
+  REC.lastSync = 0;
+  REC.lastWave = 0;
+  REC.ab = { A: null, B: null, loop: false };
+  const rb = $('recReverb55');
+  if (rb) { rb.setAttribute('aria-pressed', 'false'); rb.classList.remove('is-on'); }
+  const lb = $('recLoop55');
+  if (lb) { lb.setAttribute('aria-pressed', 'false'); lb.classList.remove('is-on'); }
+  const tb = $('recRate55');
+  if (tb) { tb.setAttribute('aria-pressed', 'false'); tb.classList.remove('is-on'); }
+  txt('recAbTxt55', 'A — · B —');
+}
+function rec55SeekFromCanvas(ev) {
+  const cv = $('recSyncCanvas55');
+  const v = $('recVideo');
+  if (!cv || !v || !REC.url) return;
+  const r = cv.getBoundingClientRect();
+  const f = clamp((ev.clientX - r.left) / Math.max(1, r.width), 0, 1);
+  const d = REC.dur || (isFinite(v.duration) ? v.duration : 0);
+  v.currentTime = clamp(f * d, 0, Math.max(0, d - 0.05));
+  rec55Draw();
+}
+
+/* ---------------- 10Hz 통합 틱 ---------------- */
+function st55Tick(nowIn, ev) {
+  const now = performance.now();
+  if (now - (ST55.lastTick || 0) < 90) return;
+  ST55.lastTick = now;
+  try { warm55Tick(); } catch (e) { /* ignore */ }
+  try { messa55Sample(now, ev); if (ST55.messa.on && (now - ST55.messa.t0) / 1000 >= ST55.messa.dur) messa55Finish(); } catch (e) { /* ignore */ }
+  try { chord55Tick(); } catch (e) { /* ignore */ }
+  try { ribbon55Tick(); } catch (e) { /* ignore */ }
+  try { endur55Tick(); } catch (e) { /* ignore */ }
+  try { cal55Tick(now); } catch (e) { /* ignore */ }
+  try { rec55Tick(now); } catch (e) { /* ignore */ }
+  try { hud55Paint(); } catch (e) { /* ignore */ }
+  if (now - (ST55.lastPaint || 0) > 480) {
+    ST55.lastPaint = now;
+    try { fatigue55Tick(now); } catch (e) { /* ignore */ }
+    try { st55PaintBest(); } catch (e) { /* ignore */ }
+    try { pnRemPaint(); } catch (e) { /* ignore */ }
+  }
+}
+
+/* ---------------- 부트 ---------------- */
+function st55Boot() {
+  st55Load();
+  /* 접기/펼치기 기억 */
+  for (const id of ['studio55', 'camPlus55']) {
+    const d = $(id);
+    if (!d) continue;
+    const key = 'vtl.v5fold.' + id;
+    try {
+      const v = localStorage.getItem(key);
+      if (v === '1') d.open = true;
+      else if (v === '0') d.open = false;
+    } catch (e) { /* ignore */ }
+    d.addEventListener('toggle', () => {
+      try { localStorage.setItem(key, d.open ? '1' : '0'); } catch (e) { /* ignore */ }
+      if (d.open) {
+        if (id === 'studio55') { st55SetTab(ST55.tab); }
+        else { camPlusPaint(); }
+      }
+    });
+  }
+  const on = (id, fn, evName) => {
+    const el = $(id);
+    if (el) el.addEventListener(evName || 'click', fn);
+  };
+  on('st55TabTrain', () => st55SetTab('train'));
+  on('st55TabChord', () => st55SetTab('chord'));
+  on('st55TabGenre', () => st55SetTab('genre'));
+  on('st55TabMemo', () => st55SetTab('memo'));
+
+  on('warm55Start', warm55Start);
+  on('warm55Stop', () => warm55Stop('대기'));
+  on('messa55Start', messa55Start);
+  on('messa55Stop', () => messa55Stop('멈춤'));
+  on('chord55Mode', () => { ST55.chord.mode = $('chord55Mode').value; chord55Tick(); }, 'change');
+  on('ribbon55Start', ribbon55Start);
+  on('ribbon55Stop', () => ribbon55Stop('멈춤'));
+  on('ribbon55Tempo', () => { const r = $('ribbon55Tempo'); if (r) ST55.ribbon.step = parseFloat(r.value) || 0.55; }, 'change');
+
+  const root = $('chord55Root');
+  try { ST55.chord.root = Math.round(freqToMidi(voiceType().primoC || 233)); } catch (e55) { /* ignore */ }
+  if (root) {
+    root.innerHTML = '';
+    for (let m = 45; m <= 74; m++) {
+      const o = document.createElement('option');
+      o.value = String(m);
+      o.textContent = noteLabel(midiToFreq(m));
+      root.appendChild(o);
+    }
+    root.value = String(ST55.chord.root);
+    root.addEventListener('change', () => { ST55.chord.root = parseInt(root.value, 10) || 48; chord55Tick(); });
+  }
+
+  for (const b of document.querySelectorAll('#genre55Chips .tool-chip')) {
+    b.addEventListener('click', () => st55Genre(b.dataset.genre));
+    b.setAttribute('aria-pressed', b.dataset.genre === ST55.genre ? 'true' : 'false');
+    b.classList.toggle('is-on', b.dataset.genre === ST55.genre);
+  }
+  st55PaintGenre();
+
+  on('pnRem55Bpm', () => { const s = $('pnRem55Bpm'); if (s) pnRemBpm(parseInt(s.value, 10) || 76); }, 'input');
+  on('pnRem55Down', () => pnRemTrans(-1));
+  on('pnRem55Up', () => pnRemTrans(1));
+  on('pnRem55Play', () => { pnPlayToggle(); pnRemPaint(); });
+
+  on('mon55Toggle', () => st55MonitorToggle(!ST55.monitor));
+  on('cal55Start', cal55Start);
+
+  on('best55Save', st55SaveBest);
+  on('best55Clear', () => { ST55.best = null; st55Save(); st55PaintBest(); try { drawSpectrum(); } catch (e) { /* ignore */ } });
+  on('lyric55Add', lyric55Add);
+  on('lyric55Save', lyric55Save);
+
+  on('btnHud55', () => hud55Toggle());
+  on('stageHud55Close', () => hud55Toggle(false));
+  document.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    if (e.key === 'h' || e.key === 'H') hud55Toggle();
+    else if (e.key === 'Escape') {
+      const box = $('stageHud55');
+      if (box && !box.hidden) hud55Toggle(false);
+    }
+  });
+
+  on('cpSym55', () => cpToggle('sym'));
+  on('cpNeck55', () => cpToggle('neck'));
+  on('cpFrame55', () => cpToggle('frame'));
+  on('cpMouth55', () => cpToggle('mouth'));
+  on('cpGhost55', () => cpToggle('ghost'));
+  on('cpGhostSet55', cpGhostSet);
+
+  on('recReverb55', () => rec55Reverb(!(RECAUD && RECAUD.rev)));
+  on('recRate55', () => { const v = $('recVideo'); rec55Rate(!(v && v.playbackRate === 0.75)); });
+  on('recLoop55', () => rec55Loop(!(REC.ab && REC.ab.loop)));
+  on('recSetA55', () => rec55SetAB('A'));
+  on('recSetB55', () => rec55SetAB('B'));
+  const cv = $('recSyncCanvas55');
+  if (cv) cv.addEventListener('click', rec55SeekFromCanvas);
+
+  /* 초기 상태 반영 */
+  for (const k of ['sym', 'neck', 'frame', 'mouth', 'ghost']) {
+    const id = { sym: 'cpSym55', neck: 'cpNeck55', frame: 'cpFrame55', mouth: 'cpMouth55', ghost: 'cpGhost55' }[k];
+    const b = $(id);
+    if (b) { b.setAttribute('aria-pressed', ST55.camFlags[k] ? 'true' : 'false'); b.classList.toggle('is-on', !!ST55.camFlags[k]); }
+  }
+  st55MonitorToggle(ST55.monitor);
+  txt('cal55State', ST55.cal.at ? '보정됨' : '없음');
+  if (ST55.cal.at) {
+    txt('cal55Floor', Math.round(20 * Math.log10(Math.max(1e-7, ST55.cal.floor))) + ' dB');
+    txt('cal55Gain', '×' + ST55.cal.gain.toFixed(2));
+  }
+  if (!ST55.pnBase) ST55.pnBase = PN.key;
+  pnRemPaint();
+  warm55ListPaint();
+  warm55Paint(true);
+  endur55ListPaint();
+  st55PaintBest();
+  lyric55Render();
+  st55SetTab(ST55.tab);
+  messa55Draw();
+  chord55Draw();
+  ribbon55Draw();
+  rec55Draw();
+  if (ST55.pnTrans) PN.key = pnClampKey(ST55.pnBase + ST55.pnTrans);
+  txt('pnKey', pnKeyLabel());
+  hud55Paint();
+}
+
 /* ---------------- boot ---------------- */
 async function boot() {
   loadPrefs();
@@ -10003,6 +11797,7 @@ async function boot() {
   armAudioUnlock();
   micDspButton();
   studioBoot();
+  st55Boot();
   bootEmbedded();
   requestAnimationFrame(loop);
   window.__VTL = {
@@ -10112,6 +11907,27 @@ async function boot() {
     v5scan: () => { v5ScanFlows(); return JSON.parse(JSON.stringify({ flows: S.live.flows, legato: S.live.legatoHist.slice(-4), rec: S.live.recHist.slice(-4), prep: S.live.prepHist.slice(-4), onset: S.live.onsetHist.slice(-4) })); },
     v5dbg: (n) => S.live.frames.slice(-(n || 60)).map((f) => ({ t: +f.t.toFixed(2), f0: Math.round(f.f0), vk: f.vkey, vc: f.vconf == null ? null : +f.vconf.toFixed(2), f1: Math.round(f.f1), f2: Math.round(f.f2), cq: f.cq == null ? null : Math.round(f.cq), nas: f.nasal == null ? null : Math.round(f.nasal), pal: f.palatal == null ? null : Math.round(f.palatal), lv: +(f.level || 0).toFixed(3), v: !!f.voiced })),
     v5stop: () => { v5DrillStop(); return true; },
+    st55: () => ({
+      genre: ST55.genre, genreBand: genre55Band(), tab: ST55.tab,
+      monitor: ST55.monitor, trans: ST55.pnTrans, bpm: PN.bpm,
+      cal: { floor: ST55.cal.floor, gain: ST55.cal.gain, at: ST55.cal.at, active: ST55.cal.active },
+      best: ST55.best ? { cq: ST55.best.cq, nasal: ST55.best.nasal, at: ST55.best.at } : null,
+      fatigue: { ...ST55.fatigue },
+      warm: { on: ST55.warm.on, i: ST55.warm.i, badge: $('warm55Badge') ? $('warm55Badge').textContent : '' },
+      messa: { on: ST55.messa.on, result: ST55.messa.result, score: $('messa55Score') ? $('messa55Score').textContent : '' },
+      endur: { results: ST55.endur.results.slice(-3), best: ST55.endur.best },
+      chord: { ...ST55.chord },
+      ribbon: { on: ST55.ribbon.on, good: ST55.ribbon.good, total: ST55.ribbon.total, score: $('ribbon55Score') ? $('ribbon55Score').textContent : '' },
+      camPlus: CAM.plus ? { asym: CAM.plus.asym, neck: CAM.plus.neck, frameTxt: CAM.plus.frameTxt, mouthOpen: CAM.plus.mouthOpen, tongue: CAM.plus.tongue } : null,
+      ghost: !!ST55.ghost, hud: $('stageHud55') ? !$('stageHud55').hidden : false,
+      lyrics: ST55.lyrics.length,
+      rec: { sync: (REC.sync || []).length, wave: (REC.wave || []).length, ab: REC.ab ? { ...REC.ab } : null, rev: !!(RECAUD && RECAUD.rev), rate: $('recVideo') ? $('recVideo').playbackRate : 1 },
+    }),
+    st55warm: () => { warm55Start(); return true; },
+    st55messa: () => { messa55Start(); return ST55.messa.on; },
+    st55ribbon: () => { ribbon55Start(); return ST55.ribbon.on; },
+    st55hud: (on) => { hud55Toggle(on); return $('stageHud55') ? !$('stageHud55').hidden : false; },
+    st55genre: (k) => { st55Genre(k); return ST55.genre; },
     ...studioHooks(),
     fit: (f1f2) => fitVowelEnvelope,
     loadWavBase64: async (b64, name) => {

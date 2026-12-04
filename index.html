@@ -28,9 +28,10 @@
     </div>
 
     <div class="bar-meta" id="barMeta">
-      <span class="ver-badge" id="verWeb" title="지금 열려 있는 웹 버전">웹 v5.0.0</span>
+      <span class="ver-badge" id="verWeb" title="지금 열려 있는 웹 버전">웹 v5.5.0</span>
       <span class="ver-badge apk" id="verApk" title="지금 실행 중인 앱(APK) 버전" hidden>앱 —</span>
       <button class="upd-btn" id="btnUpdate" type="button" aria-label="업데이트 확인">🔄 <span>업데이트 확인</span></button>
+      <button class="upd-btn hud-btn" id="btnHud55" type="button" aria-pressed="false" aria-label="스테이지 HUD 켜기">🎤 <span>스테이지 HUD</span></button>
       <span class="upd-toast" id="updToast" role="status" aria-live="polite"></span>
     </div>
 
@@ -160,6 +161,30 @@
               <span class="tb-ic" aria-hidden="true">🎹</span><span class="tb-lb">피아노</span>
             </button>
           </div>
+          <details class="cam-plus" id="camPlus55">
+            <summary>
+              <span class="cp-title">얼굴 분석 +</span>
+              <span class="cp-sub">대칭 · 목 긴장 · 고스트 · 프레이밍 · 입안/혀 추정</span>
+              <span class="cp-arrow" aria-hidden="true">▾</span>
+            </summary>
+            <div class="cam-plus-body">
+              <div class="cp-chips" role="group" aria-label="얼굴 분석 항목">
+                <button class="tool-chip is-on" id="cpSym55" type="button" aria-pressed="true">🪞 대칭</button>
+                <button class="tool-chip is-on" id="cpNeck55" type="button" aria-pressed="true">🧣 목·어깨</button>
+                <button class="tool-chip is-on" id="cpFrame55" type="button" aria-pressed="true">📐 프레이밍</button>
+                <button class="tool-chip is-on" id="cpMouth55" type="button" aria-pressed="true">😛 입안·혀</button>
+                <button class="tool-chip" id="cpGhost55" type="button" aria-pressed="false">🎬 고스트</button>
+                <button class="tool-chip cp-set" id="cpGhostSet55" type="button">고스트 기준 잡기</button>
+              </div>
+              <div class="cp-read">
+                <div><span>좌우 대칭</span><b id="cpSymVal">—</b></div>
+                <div><span>목·어깨 긴장</span><b id="cpNeckVal">—</b></div>
+                <div><span>프레이밍</span><b id="cpFrameVal">—</b></div>
+                <div><span>입안 개방·혀</span><b id="cpMouthVal">—</b></div>
+              </div>
+              <p class="fine">영상 랜드마크와 픽셀 밝기에서 계산한 <b>추정</b>입니다 · 전면 카메라로는 혀 뿌리가 보이지 않아 입안 개방과 혀 앞쪽만 봅니다 · 의학적 진단이 아닙니다.</p>
+            </div>
+          </details>
           <p class="cam-note" id="camNote">카메라·마이크는 이 기기 안에서만 처리되고 어디로도 전송되지 않습니다.</p>
         </section>
 
@@ -197,6 +222,26 @@
             <button class="btn quiet small-btn" id="recStop" type="button" disabled>■ 중지</button>
             <button class="link-btn" id="recClear" type="button">녹화 지우기</button>
             <span class="rec-msg" id="recMsg">카메라가 꺼져 있으면 성대·성도 화면으로 녹화합니다</span>
+          </div>
+          <div class="rec-plus" id="recPlus55">
+            <div class="rp-row" role="group" aria-label="녹음 다시듣기 개선">
+              <button class="tool-chip" id="recReverb55" type="button" aria-pressed="false">🏛️ 콘서트홀 잔향</button>
+              <button class="tool-chip" id="recRate55" type="button" aria-pressed="false">0.75배속</button>
+              <button class="tool-chip" id="recLoop55" type="button" aria-pressed="false">🔁 A-B 반복</button>
+              <button class="tool-chip" id="recSetA55" type="button">A 지점</button>
+              <button class="tool-chip" id="recSetB55" type="button">B 지점</button>
+              <span class="rp-ab mono" id="recAbTxt55">A — · B —</span>
+            </div>
+            <div class="rec-sync-wrap">
+              <canvas id="recSyncCanvas55" aria-label="녹음 파형과 성대·비음 타임라인"></canvas>
+              <div class="rec-sync-legend">
+                <span><i class="sw lv"></i>음량 파형</span>
+                <span><i class="sw cq"></i>성대 접촉률</span>
+                <span><i class="sw nas"></i>비음</span>
+                <span><i class="sw f0"></i>F0</span>
+              </div>
+            </div>
+            <p class="fine">녹음 중 200ms마다 접촉률·비음·F0를 함께 저장해, 재생할 때 파형 위에서 같이 보여 줍니다 · 타임라인을 누르면 그 지점으로 갑니다.</p>
           </div>
           <p class="fine" id="recTip">녹화는 이 기기 안(메모리)에서만 만들어지고 서버로 보내지 않습니다 · 탭을 닫으면 사라집니다.</p>
         </section>
@@ -292,7 +337,10 @@
               <h2>지금 핵심</h2>
               <p>연습 중 눈에 두는 네 가지 · 음향 추정</p>
             </div>
-            <span class="badge ghost est" title="단일 마이크 스펙트럼에서 계산한 음향 추정치입니다">음향 추정</span>
+            <div class="badge-col">
+              <span class="badge ghost est" title="단일 마이크 스펙트럼에서 계산한 음향 추정치입니다">음향 추정</span>
+              <span class="badge ghost" id="fatigueBadge55" title="세션 누적 시간과 최근 HNR 저하·음정/접촉 불균일을 합친 추정 피로도입니다">피로도 —</span>
+            </div>
           </header>
           <div class="core-grid">
             <div class="core-tile" title="H1−H2·스펙트럼 기울기로 추정한 성대 접촉률. EGG 실측이 아닙니다.">
@@ -315,6 +363,12 @@
               <div class="mg-track"><i id="coreFocusBar" class="mg-fill"></i></div>
               <em id="coreFocusSub">앞쪽 초점 ≥58</em>
             </div>
+          </div>
+          <div class="best-cmp" id="bestCmp55" hidden>
+            <span class="bc-tag">베스트 대비</span>
+            <span class="bc" id="bcCq55">CQ —</span>
+            <span class="bc" id="bcNas55">비음 —</span>
+            <span class="bc" id="bcVib55">비브라토 —</span>
           </div>
           <div class="core-fold">
             <div class="core-fold-head"><span>성대 단면 · 업피치 / 다운피치</span><em id="coreFoldHint">CT 신전 ↔ TA 두께</em></div>
@@ -921,6 +975,223 @@
       </div>
     </details>
 
+    <!-- ============ v5.5 voice studio ============ -->
+    <details class="drawer studio55" id="studio55">
+      <summary>
+        <span class="dw-title">🎛️ 보이스 스튜디오</span>
+        <span class="dw-sub">메사 디 보체 · 화음 튜너 · 지구력 · 리본 · 워밍업 · 장르 · 반주 리모컨</span>
+      </summary>
+      <div class="drawer-body">
+        <div class="tabs" role="tablist" aria-label="보이스 스튜디오 메뉴">
+          <button class="tab is-on" id="st55TabTrain" type="button" role="tab" aria-selected="true">트레이닝</button>
+          <button class="tab" id="st55TabChord" type="button" role="tab" aria-selected="false">화음·리본</button>
+          <button class="tab" id="st55TabGenre" type="button" role="tab" aria-selected="false">장르·반주</button>
+          <button class="tab" id="st55TabMemo" type="button" role="tab" aria-selected="false">메모·베스트</button>
+        </div>
+
+        <!-- ---------- 트레이닝 ---------- -->
+        <div class="tab-panel st55-panel" id="st55Train" role="tabpanel">
+          <div class="st55-grid">
+            <section class="st55-box">
+              <div class="st55-head"><b>🧘 3분 워밍업 자동 코스</b><span class="badge ghost" id="warm55Badge">대기</span></div>
+              <div class="warm55-now">
+                <div class="w55-step"><span id="warm55Step">턱 풀기</span><b id="warm55Time">30s</b></div>
+                <div class="mg-track"><i id="warm55Bar" class="mg-fill"></i></div>
+                <p class="fine" id="warm55Guide">턱을 살짝 벌리고 천천히 좌우로 — 입안 공간을 유지합니다. 시작을 누르면 30초 → 45초 → 45초 → 60초로 자동 진행합니다.</p>
+              </div>
+              <ol class="w55-list" id="warm55List"></ol>
+              <div class="st55-row">
+                <button class="btn primary small-btn" id="warm55Start" type="button">▶ 워밍업 시작</button>
+                <button class="link-btn" id="warm55Stop" type="button">그만두기</button>
+              </div>
+            </section>
+
+            <section class="st55-box">
+              <div class="st55-head"><b>🌊 메사 디 보체 (pp→ff→pp)</b><span class="badge ghost" id="messa55Badge">대기</span></div>
+              <div class="st55-screen"><canvas id="messa55Canvas" aria-label="메사 디 보체 음량·음정·공명 곡선"></canvas></div>
+              <div class="st55-read">
+                <div><span>균일도</span><b id="messa55Score">—</b></div>
+                <div><span>음량 범위</span><b id="messa55Range">—</b></div>
+                <div><span>음정 이탈</span><b id="messa55Cents">—</b></div>
+                <div><span>공명 안정</span><b id="messa55Res">—</b></div>
+              </div>
+              <div class="st55-row">
+                <button class="btn primary small-btn" id="messa55Start" type="button">▶ 12초 시작</button>
+                <button class="link-btn" id="messa55Stop" type="button">멈춤</button>
+              </div>
+              <p class="fine">한 음을 작게(pp)→크게(ff)→작게(pp)로 12초에 걸쳐 밀고 당깁니다. 음량 곡선·음정 이탈(±cent)·접촉률 흔들림을 함께 보고 균일도를 계산합니다 · 음향 추정.</p>
+            </section>
+
+            <section class="st55-box">
+              <div class="st55-head"><b>🫁 한 호흡 지구력 · 끝음 유지력</b><span class="badge ghost" id="endur55Badge">자동 측정</span></div>
+              <div class="st55-read">
+                <div><span>지난 프레이즈</span><b id="endur55Dur">—</b></div>
+                <div><span>끝 3초 음정 유지</span><b id="endur55Pitch">—</b></div>
+                <div><span>끝 3초 접촉 유지</span><b id="endur55Cq">—</b></div>
+                <div><span>최고 기록</span><b id="endur55Best">—</b></div>
+              </div>
+              <ol class="w55-list" id="endur55List"></ol>
+              <p class="fine">2초 이상 이어 부른 프레이즈를 자동으로 잡아, 마지막 3초의 음정 이탈과 접촉률 유지율을 기록합니다 · 소리를 내면 바로 측정됩니다.</p>
+            </section>
+          </div>
+        </div>
+
+        <!-- ---------- 화음·리본 ---------- -->
+        <div class="tab-panel st55-panel" id="st55Chord" role="tabpanel" hidden>
+          <div class="st55-grid">
+            <section class="st55-box">
+              <div class="st55-head"><b>🎵 화음 인토네이션 튜너</b><span class="badge ghost" id="chord55Badge">대기</span></div>
+              <div class="st55-row">
+                <label class="mini-sel"><span>기준 근음</span>
+                  <select id="chord55Root" aria-label="기준 근음"></select>
+                </label>
+                <label class="mini-sel"><span>화음</span>
+                  <select id="chord55Mode" aria-label="화음 종류">
+                    <option value="root">근음만</option>
+                    <option value="maj">장3화음 도-미-솔</option>
+                    <option value="min">단3화음 도-미♭-솔</option>
+                  </select>
+                </label>
+              </div>
+              <div class="st55-screen chord55-screen"><canvas id="chord55Canvas" aria-label="평균율·순정률 대비 음정 차이"></canvas></div>
+              <div class="st55-read">
+                <div><span>지금 음</span><b id="chord55Note">—</b></div>
+                <div><span>평균율(ET) 대비</span><b id="chord55Et">—</b></div>
+                <div><span>순정률(JI) 대비</span><b id="chord55Ji">—</b></div>
+                <div><span>JI 기준</span><b id="chord55Ref">—</b></div>
+              </div>
+              <p class="fine">장3도는 순정률이 평균율보다 <b>−13.7¢</b>, 완전5도는 <b>+2.0¢</b> 낮고 높습니다. 화음을 고르면 가장 가까운 화음음을 기준으로 두 기준의 차이를 동시에 보여 줍니다.</p>
+            </section>
+
+            <section class="st55-box">
+              <div class="st55-head"><b>🎮 실시간 피치 리본 따라 부르기</b><span class="badge ghost" id="ribbon55Badge">대기</span></div>
+              <div class="st55-screen"><canvas id="ribbon55Canvas" aria-label="목표 음정 리본과 내 음정"></canvas></div>
+              <div class="st55-read">
+                <div><span>목표</span><b id="ribbon55Target">—</b></div>
+                <div><span>내 음정</span><b id="ribbon55Mine">—</b></div>
+                <div><span>정확도</span><b id="ribbon55Score">—</b></div>
+                <div><span>진행</span><b id="ribbon55Step">—</b></div>
+              </div>
+              <div class="st55-row">
+                <label class="mini-sel"><span>템포</span>
+                  <select id="ribbon55Tempo" aria-label="리본 템포">
+                    <option value="0.8">느리게</option>
+                    <option value="0.55" selected>보통</option>
+                    <option value="0.4">빠르게</option>
+                  </select>
+                </label>
+                <button class="btn primary small-btn" id="ribbon55Start" type="button">▶ 리본 시작</button>
+                <button class="link-btn" id="ribbon55Stop" type="button">멈춤</button>
+              </div>
+              <p class="fine">5음 스케일 리본이 흐르고, 내 F0 선이 실시간으로 겹쳐 그려집니다. 초록 띠 안(±50¢)에 들어간 시간 비율이 정확도입니다 · 음향 추정.</p>
+            </section>
+          </div>
+        </div>
+
+        <!-- ---------- 장르·반주 ---------- -->
+        <div class="tab-panel st55-panel" id="st55Genre" role="tabpanel" hidden>
+          <div class="st55-grid">
+            <section class="st55-box">
+              <div class="st55-head"><b>🎭 장르별 발성 프리셋</b><span class="badge ghost" id="genre55Badge">오페라·성악</span></div>
+              <div class="genre55-chips" id="genre55Chips" role="group" aria-label="장르 프리셋">
+                <button class="tool-chip is-on" type="button" data-genre="opera">🎭 오페라/성악</button>
+                <button class="tool-chip" type="button" data-genre="musical">🎬 뮤지컬 벨팅</button>
+                <button class="tool-chip" type="button" data-genre="pop">🎤 팝/발라드</button>
+                <button class="tool-chip" type="button" data-genre="crossover">🌗 크로스오버</button>
+              </div>
+              <div class="st55-read">
+                <div><span>목표 접촉률</span><b id="genre55Cq">45–65%</b></div>
+                <div><span>비브라토</span><b id="genre55Vib">4.5–6.5Hz · 30–90¢</b></div>
+                <div><span>경구개 비중</span><b id="genre55Pal">55%</b></div>
+                <div><span>목표 스펙트럼</span><b id="genre55Band">2.5–3.5k</b></div>
+              </div>
+              <p class="fine" id="genre55Hint">원터치로 목표 접촉률·비브라토·경구개:연구개 비율·스펙트럼 목표띠가 함께 바뀝니다. 첫 화면의 네 수치와 스펙트럼 띠가 이 목표를 따릅니다.</p>
+            </section>
+
+            <section class="st55-box">
+              <div class="st55-head"><b>🎼 반주 템포 · 반음 조옮김 리모컨</b><span class="badge ghost" id="pnRem55Badge">76 BPM</span></div>
+              <div class="pnrem-row">
+                <span>BPM</span>
+                <input id="pnRem55Bpm" class="range slim" type="range" min="60" max="140" step="2" value="76" aria-label="반주 BPM">
+                <b class="mono" id="pnRem55BpmVal">76</b>
+              </div>
+              <div class="pnrem-row">
+                <span>조옮김</span>
+                <button class="mini-btn" id="pnRem55Down" type="button" aria-label="반음 내리기">♭</button>
+                <b class="mono" id="pnRem55Trans">±0</b>
+                <button class="mini-btn" id="pnRem55Up" type="button" aria-label="반음 올리기">♯</button>
+                <button class="tool-chip" id="pnRem55Play" type="button">▶ 반주</button>
+              </div>
+              <div class="st55-read">
+                <div><span>지금 반주</span><b id="pnRem55Key">—</b></div>
+                <div><span>패턴</span><b id="pnRem55Pat">5음 스케일</b></div>
+              </div>
+              <p class="fine">내장 피아노 스케일·아르페지오의 BPM(60–140)과 시작 키(±12 반음)를 연주 중에도 바로 바꿉니다 · 변경하면 반주가 그 자리에서 다시 시작합니다.</p>
+            </section>
+
+            <section class="st55-box">
+              <div class="st55-head"><b>🎧 이어폰 모니터링 · 방 캘리브레이션</b><span class="badge ghost" id="mon55Badge">꺼짐</span></div>
+              <div class="st55-row">
+                <button class="tool-chip" id="mon55Toggle" type="button" aria-pressed="false">🎧 싱어즈 포먼트 부스트</button>
+                <button class="tool-chip" id="cal55Start" type="button">🔊 방·마이크 보정</button>
+              </div>
+              <div class="st55-read">
+                <div><span>모니터</span><b id="mon55State">꺼짐 · 기본</b></div>
+                <div><span>보정</span><b id="cal55State">없음</b></div>
+                <div><span>배경 소음 바닥</span><b id="cal55Floor">—</b></div>
+                <div><span>입력 게인</span><b id="cal55Gain">×1.00</b></div>
+              </div>
+              <p class="fine" id="cal55Msg">모니터링은 이어폰에서 내 울림(2.5–3.5kHz +4.5dB)만 또렷하게 들려 줍니다. 하울링 방지를 위해 기본은 꺼짐 · 스피커에서는 켜지 마세요. 보정은 2초간 평상시 볼륨으로 '아—' 하면 방 소음 바닥과 기준 게인을 잡습니다.</p>
+            </section>
+
+            <section class="st55-box">
+              <div class="st55-head"><b>🚨 성대 피로도 조기 경고</b><span class="badge ghost" id="fatigue55Badge">—</span></div>
+              <div class="fat55-bar"><i id="fatigue55Bar"></i></div>
+              <div class="st55-read">
+                <div><span>세션 시간</span><b id="fatigue55Min">—</b></div>
+                <div><span>HNR·접촉 변화</span><b id="fatigue55Hnr">—</b></div>
+                <div><span>음정·접촉 불균일</span><b id="fatigue55Jit">—</b></div>
+                <div><span>권고</span><b id="fatigue55Msg">—</b></div>
+              </div>
+              <p class="fine">세션 누적 시간과 최근 H1−H2 저하, 지터·쉴머 경향을 합친 <b>추정</b>입니다. '휴식 권장'이 뜨면 5분 쉬고 물을 마시세요 · 의학적 판단이 아닙니다.</p>
+            </section>
+          </div>
+        </div>
+
+        <!-- ---------- 메모·베스트 ---------- -->
+        <div class="tab-panel st55-panel" id="st55Memo" role="tabpanel" hidden>
+          <div class="st55-grid">
+            <section class="st55-box">
+              <div class="st55-head"><b>🎙️ 내 베스트 테이크 vs 지금 소리</b><span class="badge ghost" id="best55Badge">없음</span></div>
+              <div class="st55-row">
+                <button class="btn primary small-btn" id="best55Save" type="button">지금을 베스트로 저장</button>
+                <button class="link-btn" id="best55Clear" type="button">지우기</button>
+              </div>
+              <div class="st55-read">
+                <div><span>베스트 접촉률</span><b id="best55Cq">—</b></div>
+                <div><span>베스트 비음</span><b id="best55Nas">—</b></div>
+                <div><span>베스트 비브라토</span><b id="best55Vib">—</b></div>
+                <div><span>저장 시각</span><b id="best55At">—</b></div>
+              </div>
+              <p class="fine">저장한 순간의 스펙트럼 포락선을 점선으로, 접촉률·비음·비브라토를 배지로 지금 소리 위에 겹쳐 보여 줍니다(스펙트럼 · 빠사지오 지도 안). 비교용 음향 추정입니다.</p>
+            </section>
+
+            <section class="st55-box">
+              <div class="st55-head"><b>🎼 가사·아리아 메모장</b><span class="badge ghost" id="lyric55Badge">0구절</span></div>
+              <div class="lyric55-head"><span>구절</span><span>메모</span><span></span></div>
+              <div id="lyric55Rows"></div>
+              <div class="st55-row">
+                <button class="mini-btn" id="lyric55Add" type="button">+ 구절 추가</button>
+                <button class="btn primary small-btn" id="lyric55Save" type="button">저장</button>
+                <span class="lyric55-msg" id="lyric55Msg"></span>
+              </div>
+              <p class="fine">예: “여기 연구개 들기”, “여기 믹스 전환” — 이 기기의 localStorage(vtl.lyrics.v1)에 저장되고, 연습 중 이 칸을 펼쳐 두면 한눈에 보입니다.</p>
+            </section>
+          </div>
+        </div>
+      </div>
+    </details>
+
     <!-- ============ practice tools drawer ============ -->
     <details class="drawer" id="tools">
       <summary>
@@ -1145,7 +1416,9 @@
       <p><b>접기/펼치기</b>: 비브라토 파형·경구개/연구개·성악/보컬·빠사지오 지도·스펙트럼 오버레이·어택/레가토/예비 호흡/자음 복귀·맞춤 처방은 <b>제목을 눌러 펼치는</b> 상세 카드에 모았습니다. 연습 중에는 접어 두고, 필요할 때만 펼치세요. 펼침 상태는 이 기기에 기억됩니다. 맨 아래 <b>오늘의 맞춤 연습 처방</b>은 기본으로 펼쳐 두었습니다.</p>
       <p><b>실전 디테일</b>: <b>레가토 연결도</b>는 모음이 바뀌는 순간 전후 200ms의 CQ·포먼트 변화와 끊김을 봅니다. <b>자음 복귀</b>는 짧은 무성 급락 뒤 경구개 초점과 CQ가 직전 수준으로 돌아오는 시간(ms)입니다. <b>예비 호흡</b>은 프레이즈 전 0.4초 이상의 들숨에서 고개·턱 움직임과 흡기 소음을 보고 <b>고요하고 깊은 들숨</b>과 <b>얕은 들이쉼</b>을 구분합니다. <b>음정 편차 띠</b>는 가장 가까운 반음 대비 ±50¢를 초록(±10¢) 구역과 함께 보여 주어 샤프·플랫 경향을 바로 알 수 있습니다. <b>빠사지오 지도</b>는 음정마다 평균 CQ·비음·CT/TA를 쌓아 성구가 바뀌는 음을 표시합니다.</p>
       <p><b>드릴 게이트</b>: 처방 카드에서 <b>[이 드릴 시작]</b>을 누르면 목표(예: 비음 30% 이하, 접촉률 45–70%, 호흡 깊이 60% 이상)를 <b>3초 연속 유지</b>할 때마다 성공이 1회 올라가고 5회면 완료됩니다. 지금 값과 유지 막대가 함께 움직입니다.</p>
-      <p><b>다음에 붙일 수 있는 것</b>: 녹음 보관함과 테이크 다시 듣기, 성종별 목표 음역 커리큘럼(빠사지오 전후 3음), 프레이즈 시작 전 3초 카운트다운. 모두 무료·기기 내 계산으로 붙일 수 있습니다.</p>
+      <p><b>보이스 스튜디오(v5.5)</b>: <b>3분 워밍업</b>은 턱 풀기 30초 → 립 트릴 45초 → 허밍 45초 → 5음 스케일 60초를 타이머로 자동 진행합니다. <b>메사 디 보체</b>는 12초 동안 작게→크게→작게 밀고 당기는 음량 곡선과 음정 이탈·접촉률 흔들림으로 균일도를 냅니다. <b>지구력</b>은 2초 넘는 프레이즈의 마지막 3초 음정·접촉 유지율을 자동 기록합니다. <b>화음 튜너</b>는 평균율(ET)과 순정률(JI)을 나란히 보여 주고(장3도 −13.7¢, 완전5도 +2.0¢), <b>피치 리본</b>은 흐르는 5음 스케일 위에 내 F0를 겹쳐 ±50¢ 안에 있은 비율을 정확도로 표시합니다. <b>장르 프리셋</b>(오페라·뮤지컬 벨팅·팝/발라드·크로스오버)은 목표 접촉률·비브라토·경구개 비율·스펙트럼 띠를 한 번에 바꾸고, <b>반주 리모컨</b>은 BPM 60–140과 ±12 반음을 연주 중에도 바꿉니다. <b>이어폰 모니터링</b>은 2.5–3.5kHz를 +4.5dB로 올려 내 울림만 듣게 하며(기본 꺼짐·이어폰 권장), <b>방·마이크 보정</b>은 2초 '아—'로 배경 소음 바닥과 입력 게인을 잡습니다. <b>피로도</b>는 세션 시간·H1−H2 저하·지터 경향을 합쳐 주의/휴식을 알려 줍니다.</p>
+      <p><b>얼굴 분석 +</b>는 작업 랜드마크에서 <b>좌우 대칭(입꼬리·광대 높이차)</b>, 얼굴 아래 목 ROI의 픽셀 밝기·에지 변화와 고개 들림을 합친 <b>목·어깨 긴장 추정</b>, <b>프레이밍 가이드</b>(얼굴이 너무 작거나 크면, 고개가 20° 넘게 기울면 테두리 색과 짧은 안내), <b>입안 개방·혀 앞쪽 추정</b>(입 벌림 면적 대비 입안 명도·아래쪽 밝기)을 보여 줍니다. <b>고스트 미러</b>는 기준 순간의 입·광대 윤곽을 반투명 점선으로 고정합니다. 모두 영상 기반 <b>추정</b>이고, 전면 카메라로는 혀 뿌리가 보이지 않아 입안 개방과 혀 앞쪽만 봅니다. <b>스테이지 HUD</b>는 헤더의 🎤 버튼(또는 H 키)으로 켜며, 음정·접촉률·비음·한 줄 처방만 큰 글씨로 보여 줍니다.</p>
+      <p><b>녹음 다시 듣기(v5.5)</b>: 녹음 재생에 <b>건조 원음 ↔ 합성 콘서트홀 잔향</b>을 바로 전환하고, <b>A·B 지점 반복</b>과 <b>0.75배속(피치 보존)</b>으로 들어 봅니다. 녹음 중 200ms마다 접촉률·비음·F0를 함께 저장해, 아래 타임라인에서 음량 파형 위에 세 지표와 플레이헤드를 나란히 그립니다.</p>
     </div>
   </details>
 
@@ -1170,5 +1443,23 @@
 </div>
 
 <script src="app.js"></script>
+
+<!-- ============ v5.5 stage HUD ============ -->
+<div class="stage-hud" id="stageHud55" hidden aria-label="스테이지 HUD">
+  <button class="sh-close" id="stageHud55Close" type="button" aria-label="HUD 닫기">✕</button>
+  <div class="sh-inner">
+    <div class="sh-top">
+      <span class="sh-note" id="shNote">—</span>
+      <span class="sh-cents" id="shCents">—</span>
+    </div>
+    <div class="sh-tiles">
+      <div class="sh-tile"><span>접촉률</span><b id="shCq">—</b></div>
+      <div class="sh-tile"><span>비음</span><b id="shNas">—</b></div>
+      <div class="sh-tile"><span>음량</span><b id="shDb">—</b></div>
+    </div>
+    <p class="sh-rx" id="shRx">실시간 분석을 켜고 소리를 내면 한 줄 처방이 큼직하게 나옵니다</p>
+    <p class="sh-hint">HUD · H 키로 닫기 · 음향 추정</p>
+  </div>
+</div>
 </body>
 </html>

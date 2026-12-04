@@ -2727,3 +2727,178 @@ body.is-embedded #btnMsDsp { display: none; }
 .oh-chip.soft { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 30%, transparent); }
 .oh-empty { font-size: 8px; color: var(--ink-3); }
 .pmap-legend .sw.ct { background: linear-gradient(90deg, var(--accent) 50%, var(--rose) 50%); height: 5px; }
+
+/* ============================================================
+   v5.5 — 보이스 스튜디오 · 얼굴 분석 + · 녹음 다시듣기 · 스테이지 HUD
+   새 화면은 모두 접기/펼치기(상세) 안에 두어 첫 화면 정돈을 유지한다.
+   ============================================================ */
+.hud-btn { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--accent-2); }
+.hud-btn[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+
+/* ---- 베스트 테이크 대비 배지 (핵심 카드 안 한 줄) ---- */
+.best-cmp {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin: 2px 0 8px; font-size: 10px; color: var(--ink-2);
+}
+.best-cmp .bc-tag {
+  font-weight: 800; color: var(--amber); letter-spacing: .02em;
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  border-radius: 999px; padding: 3px 7px;
+}
+.best-cmp .bc {
+  border: 1px dashed color-mix(in srgb, var(--amber) 45%, var(--line));
+  border-radius: 999px; padding: 3px 7px; font-variant-numeric: tabular-nums;
+}
+.best-cmp .bc.good { color: var(--accent-2); border-color: var(--accent); }
+.best-cmp .bc.warn { color: var(--rose); border-color: var(--rose); }
+
+/* ---- 얼굴 분석 + ---- */
+.cam-plus { margin: 8px 0 2px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--panel-2); }
+.cam-plus > summary {
+  display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 10px;
+  cursor: pointer; list-style: none; font-size: 11px; color: var(--ink-2);
+}
+.cam-plus > summary::-webkit-details-marker { display: none; }
+.cam-plus .cp-title { font-weight: 800; color: var(--ink); font-size: 11.5px; }
+.cam-plus .cp-sub { color: var(--ink-3); font-size: 10px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cam-plus .cp-arrow { color: var(--ink-3); font-size: 10px; transition: transform .2s; }
+.cam-plus[open] .cp-arrow { transform: rotate(180deg); }
+.cam-plus-body { padding: 0 10px 10px; }
+.cp-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.cp-chips .tool-chip { min-height: 34px; font-size: 10.5px; }
+.cp-chips .cp-set { opacity: .82; }
+.cp-read { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 10px; margin-bottom: 6px; }
+.cp-read > div { display: flex; flex-direction: column; gap: 1px; }
+.cp-read span { font-size: 9.5px; color: var(--ink-3); }
+.cp-read b { font-size: 11.5px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.cp-read b.good { color: var(--accent-2); }
+.cp-read b.warn { color: var(--rose); }
+.cp-read b.soft { color: var(--amber); }
+
+/* ---- 녹음 다시듣기 ---- */
+.rec-plus { margin: 10px 0 4px; padding: 10px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--panel-2); }
+.rp-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.rp-row .tool-chip { min-height: 36px; font-size: 10.5px; }
+.rp-ab { font-size: 10px; color: var(--ink-3); margin-left: auto; }
+.rec-sync-wrap { margin-top: 8px; }
+#recSyncCanvas55 { width: 100%; height: 96px; display: block; border-radius: 8px; background: var(--screen); }
+.rec-sync-legend { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 5px; font-size: 9.5px; color: var(--ink-3); }
+.rec-sync-legend .sw { width: 8px; height: 8px; border-radius: 2px; display: inline-block; margin-right: 4px; }
+.rec-sync-legend .sw.lv { background: rgba(148,190,214,.8); }
+.rec-sync-legend .sw.cq { background: var(--accent); }
+.rec-sync-legend .sw.nas { background: var(--amber); }
+.rec-sync-legend .sw.f0 { background: #93c5fd; }
+
+/* ---- 보이스 스튜디오 ---- */
+.studio55 .drawer-body { padding-top: 4px; }
+.st55-panel { padding-top: 8px; }
+.st55-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+@media (min-width: 760px) { .st55-grid { grid-template-columns: 1fr 1fr; } }
+.st55-box {
+  border: 1px solid var(--line-2); border-radius: 14px; background: var(--panel);
+  padding: 10px 11px 11px; box-shadow: var(--shadow);
+}
+.st55-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.st55-head b { font-size: 12px; color: var(--ink); flex: 1; min-width: 0; }
+.st55-head .badge { flex: none; }
+.st55-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.st55-row .mini-sel { flex: 1; min-width: 120px; }
+.st55-screen canvas { width: 100%; height: 108px; display: block; border-radius: 10px; background: var(--screen); }
+.chord55-screen canvas { height: 92px; }
+.st55-read { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; margin-top: 8px; }
+.st55-read > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.st55-read span { font-size: 9.5px; color: var(--ink-3); }
+.st55-read b { font-size: 12px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.st55-read b.good { color: var(--accent-2); }
+.st55-read b.warn { color: var(--rose); }
+.st55-read b.soft { color: var(--amber); }
+.st55-box .fine { margin: 8px 0 0; }
+.warm55-now { margin-top: 2px; }
+.w55-step { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.w55-step span { font-size: 12.5px; font-weight: 800; color: var(--ink); }
+.w55-step b { font-family: var(--mono); font-size: 12px; color: var(--accent-2); }
+.w55-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.w55-list li {
+  display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--ink-2);
+  border: 1px solid var(--line-2); border-radius: 8px; padding: 4px 7px; background: var(--panel-2);
+}
+.w55-list li.is-on { border-color: var(--accent); color: var(--ink); }
+.w55-list li.is-done { opacity: .62; }
+.w55-list li b { font-variant-numeric: tabular-nums; margin-left: auto; color: var(--ink-3); font-size: 9.5px; }
+.genre55-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.genre55-chips .tool-chip { min-height: 38px; }
+.pnrem-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.pnrem-row > span { font-size: 10px; color: var(--ink-3); min-width: 34px; }
+.pnrem-row .range { flex: 1; }
+.pnrem-row b.mono { min-width: 34px; text-align: right; }
+.fat55-bar { height: 8px; border-radius: 999px; background: var(--line-2); overflow: hidden; margin: 2px 0 8px; }
+.fat55-bar i { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--accent); transition: width .4s; }
+.fat55-bar i.soft { background: var(--amber); }
+.fat55-bar i.warn { background: var(--rose); }
+.lyric55-head, .lyric55-row { display: grid; grid-template-columns: 1.25fr 1fr 30px; gap: 5px; align-items: center; }
+.lyric55-head { font-size: 9.5px; color: var(--ink-3); margin-bottom: 4px; padding: 0 2px; }
+#lyric55Rows { display: flex; flex-direction: column; gap: 5px; max-height: 210px; overflow-y: auto; }
+.lyric55-row input {
+  width: 100%; min-height: 36px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel-2); color: var(--ink); font: inherit; font-size: 11px; padding: 6px 7px;
+}
+.lyric55-row input:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 1px; }
+.lyric55-row .del { border: 0; background: transparent; color: var(--ink-3); font-size: 14px; min-height: 36px; cursor: pointer; }
+.lyric55-msg { font-size: 10px; color: var(--accent-2); }
+@media (max-width: 400px) {
+  .st55-read { grid-template-columns: 1fr 1fr; }
+  .cp-read { grid-template-columns: 1fr 1fr; }
+}
+
+/* ---- 스테이지 HUD ---- */
+.stage-hud {
+  position: fixed; inset: 0; z-index: 90; background: #03070b; color: #e8f4fa;
+  display: flex; align-items: center; justify-content: center;
+  padding: calc(18px + env(safe-area-inset-top)) 16px calc(18px + env(safe-area-inset-bottom));
+  overflow: hidden;
+}
+.stage-hud[hidden] { display: none; }
+.stage-hud::before {
+  content: ""; position: absolute; inset: 0;
+  background:
+    radial-gradient(70% 50% at 50% 0%, rgba(45,212,191,.14), transparent 70%),
+    radial-gradient(70% 50% at 50% 100%, rgba(251,113,133,.10), transparent 70%);
+  pointer-events: none;
+}
+.sh-inner { position: relative; width: 100%; max-width: 900px; text-align: center; }
+.sh-close {
+  position: absolute; top: calc(10px + env(safe-area-inset-top)); right: 12px;
+  width: 44px; height: 44px; border-radius: 999px; border: 1px solid rgba(255,255,255,.18);
+  background: rgba(20,34,44,.75); color: #dbeaf2; font-size: 16px; cursor: pointer;
+}
+.sh-top { display: flex; align-items: baseline; justify-content: center; gap: 4vw; flex-wrap: nowrap; }
+.sh-note { font-size: clamp(64px, 19vw, 150px); font-weight: 800; line-height: .95; letter-spacing: -.04em; color: #f2fbff; }
+.sh-cents { font-family: var(--mono); font-size: clamp(20px, 5.2vw, 40px); color: #7ff3e1; }
+.sh-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: clamp(14px, 3vh, 34px) 0 0; }
+.sh-tile {
+  border: 1px solid rgba(255,255,255,.12); border-radius: 16px; padding: 10px 6px;
+  background: rgba(14,26,35,.72);
+}
+.sh-tile span { display: block; font-size: clamp(10px, 1.6vw, 13px); color: #8fa6b6; margin-bottom: 4px; }
+.sh-tile b { font-size: clamp(26px, 6.4vw, 54px); font-weight: 800; font-variant-numeric: tabular-nums; color: #eaf8ff; }
+.sh-rx {
+  margin: clamp(14px, 3vh, 30px) auto 0; max-width: 26em;
+  font-size: clamp(14px, 2.6vw, 24px); line-height: 1.45; color: #d7ecf4;
+  border-top: 1px solid rgba(255,255,255,.12); border-bottom: 1px solid rgba(255,255,255,.12);
+  padding: clamp(10px, 2vh, 18px) 0;
+}
+.sh-hint { margin: 14px 0 0; font-size: 10.5px; color: #5f7686; letter-spacing: .04em; }
+body.hud55-on { overflow: hidden; }
+/* v5.5 스튜디오 안 버튼은 내용 폭만 사용(전체 폭으로 늘어나지 않게) */
+.st55-box .btn { flex: 0 0 auto; }
+.st55-box .btn.primary { min-height: 40px; }
+/* 카메라 자리 버튼이 세로로 늘어나거나 잘리지 않게 — 늘지 않고, 좁으면 줄어든다 */
+.cam-placeholder .cam-on, .cam-placeholder .cam-fix { flex: 0 1 auto; align-self: center; max-height: 48px; }
+/* 좁은 폰(≤639px)의 122px 카메라 무대에서도 '카메라 켜기'가 잘리지 않게 */
+@media (max-width: 639px) {
+  .cam-placeholder { gap: 3px; padding: 6px; }
+  .cam-placeholder b { font-size: 11.5px; }
+  .cam-placeholder span:not(.cam-ph-ic) { display: none; }
+  .cam-ph-ic { font-size: 19px; line-height: 1.1; }
+  .cam-placeholder .cam-on { min-height: 36px; padding: 7px 14px; font-size: 11.5px; margin-top: 2px; }
+}

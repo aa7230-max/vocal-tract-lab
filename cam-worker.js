@@ -16,6 +16,17 @@
 */
 'use strict';
 
+/* MediaPipe WASM이 INFO 로그를 console.error로 내보내 브라우저 콘솔에 빨간 줄로 남는다.
+   앱 오류가 아니므로 정보성 줄만 걸러 낸다. */
+const __origErr = console.error.bind(console);
+console.error = function () {
+  try {
+    const msg = Array.prototype.map.call(arguments, (x) => String(x)).join(' ');
+    if (/^INFO:\s|XNNPACK delegate|TensorFlow Lite/i.test(msg) && !/error|fail/i.test(msg.replace(/INFO:[^]*/, ''))) return;
+  } catch (e) { /* ignore */ }
+  __origErr.apply(null, arguments);
+};
+
 let landmarker = null;
 let visionMod = null;
 let delegate = 'CPU';
