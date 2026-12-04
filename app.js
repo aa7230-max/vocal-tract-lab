@@ -6386,8 +6386,10 @@ function updateStudio(ev) {
     txt('mxReg', REG_KR[frameRegister(fr, S.mode, S.sim)] || '—');
     const sym = alertVowelSym();
     txt('mxVowel', sym ? '[' + sym + ']' : '—');
-    const lv = ev && ev.f0 > 0 ? (fr ? fr.level : 0) : 0;
-    txt('mxDb', lv > 0.001 ? Math.round(20 * Math.log10(lv)) + ' dB' : '—');
+    /* 음정이 잡히기 전에도 마이크 입력 크기는 바로 보여 준다 */
+    const liveIn = S.live.active && S.live.inAt && performance.now() - S.live.inAt < INPUT_FRESH_MS;
+    const lv = liveIn ? S.live.inDb : (ev && ev.f0 > 0 && fr ? 20 * Math.log10(Math.max(1e-6, fr.level)) : null);
+    txt('mxDb', lv == null || !isFinite(lv) ? '—' : Math.round(lv) + ' dB');
   }
 
   const m = CAM.sm, d = CAM.delta;
