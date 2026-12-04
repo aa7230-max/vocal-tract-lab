@@ -2902,3 +2902,14 @@ body.hud55-on { overflow: hidden; }
   .cam-ph-ic { font-size: 19px; line-height: 1.1; }
   .cam-placeholder .cam-on { min-height: 36px; padding: 7px 14px; font-size: 11.5px; margin-top: 2px; }
 }
+/* v5.5 — 새 도구의 터치 목표는 44px 이상 (연습 중 손가락으로 바로 누를 수 있게) */
+.studio55 .tab { min-height: 44px; }
+.studio55 .tool-chip, .studio55 .mini-btn { min-height: 44px; }
+.studio55 .btn { min-height: 44px; }
+.studio55 .link-btn { min-height: 44px; }
+.cp-chips .tool-chip { min-height: 44px; }
+.rp-row .tool-chip { min-height: 44px; }
+.lyric55-row input { min-height: 44px; }
+.lyric55-row .del { min-height: 44px; }
+.pnrem-row .tool-chip, .pnrem-row .mini-btn { min-height: 44px; }
+.cam-plus > summary { min-height: 46px; }

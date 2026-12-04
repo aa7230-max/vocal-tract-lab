@@ -7,6 +7,19 @@
 (() => {
 'use strict';
 
+/* MediaPipe WASM이 INFO 로그를 console.error로 흘려 브라우저 콘솔에 빨간 줄로 남는다.
+   앱 오류가 아닌 정보성 줄만 걸러 낸다(다른 오류는 그대로 통과). */
+try {
+  const __ce55 = console.error.bind(console);
+  console.error = function () {
+    try {
+      const m = Array.prototype.map.call(arguments, (x) => String(x)).join(' ');
+      if (/^INFO:\s|XNNPACK delegate|TensorFlow Lite/i.test(m) && !/\berror\b|\bfail/i.test(m.replace(/^INFO:[\s\S]*/, ''))) return;
+    } catch (e) { /* ignore */ }
+    __ce55.apply(null, arguments);
+  };
+} catch (e) { /* ignore */ }
+
 /* ---------------- small helpers ---------------- */
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
