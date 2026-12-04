@@ -5156,6 +5156,8 @@ function v5RxBuild(ui) {
   if (!s || !ui) return [];
   const items = [];
   const push = (o) => items.push(o);
+  /* v5.5 — 접촉률 목표는 장르 프리셋(오페라 45–65 · 벨팅 40–62 · 팝 35–55 …)을 따른다 */
+  const gt = genre55Cq();
   if (s.nasal >= 40) push({
     key: 'nasal', sev: (s.nasal - 28) * 1.3,
     title: '비음(코소리) 줄이기',
@@ -5164,21 +5166,21 @@ function v5RxBuild(ui) {
     cue: '“응—응”으로 연구개를 올린 감각을 기억하고, [아]에서 코가 울리지 않게',
     goal: { type: 'range', lo: 0, hi: 30, label: '비음 30% 이하' },
   });
-  if (s.cq < 42) push({
-    key: 'cqLow', sev: (44 - s.cq) * 1.6,
+  if (s.cq < gt[0] - 3) push({
+    key: 'cqLow', sev: (gt[0] + 2 - s.cq) * 1.6,
     title: '성대 접촉 살짝 더 (기식성 줄이기)',
-    why: '접촉률(CQ 추정) ' + Math.round(s.cq) + '% · 성문이 덜 닫혀 바람이 섞여요',
+    why: '접촉률(CQ 추정) ' + Math.round(s.cq) + '% · ' + GENRES55[ST55.genre].kr + ' 목표 ' + gt[0] + '–' + gt[1] + '%보다 낮아 바람이 섞여요',
     drill: '“아—아”를 3초씩 3번, 두 번째마다 숨을 덜 내보내고 성대를 닫는 느낌으로',
     cue: '숨을 참지 말고, 공기를 줄이며 성대를 살짝 만나는 느낌',
-    goal: { type: 'range', lo: 45, hi: 70, label: '접촉률 45–70%' },
+    goal: { type: 'range', lo: gt[0], hi: gt[1] + 5, label: '접촉률 ' + gt[0] + '–' + (gt[1] + 5) + '%' },
   });
-  if (s.cq > 70) push({
-    key: 'cqHigh', sev: (s.cq - 66) * 1.6,
+  if (s.cq > gt[1] + 3) push({
+    key: 'cqHigh', sev: (s.cq - gt[1] + 4) * 1.6,
     title: '성대 과접촉 풀기',
-    why: '접촉률(CQ 추정) ' + Math.round(s.cq) + '% · 성대를 눌러 닫고 있어요',
+    why: '접촉률(CQ 추정) ' + Math.round(s.cq) + '% · ' + GENRES55[ST55.genre].kr + ' 목표 ' + gt[0] + '–' + gt[1] + '%보다 높아 성대를 눌러 닫고 있어요',
     drill: '[흐—으] 5초로 성문을 가볍게 연 뒤, 같은 높이에서 [아] 3초',
     cue: '턱·설골을 놓고 하복부 탄성만으로 호흡을 얹기',
-    goal: { type: 'range', lo: 40, hi: 68, label: '접촉률 40–68%' },
+    goal: { type: 'range', lo: Math.max(20, gt[0] - 5), hi: gt[1], label: '접촉률 ' + Math.max(20, gt[0] - 5) + '–' + gt[1] + '%' },
   });
   if (ui.depth && ui.depth.score < 55) push({
     key: 'depth', sev: (58 - ui.depth.score) * 1.1,
@@ -5427,11 +5429,14 @@ function updateV5(ev) {
   txt('coreCq', cq + '%');
   setBar('v5CqBar', s.cq / 100);
   setBar('coreCqBar', s.cq / 100);
-  const cqLab = cq < 35 ? '기식성 (덜 닫힘)' : cq < 45 ? '약간 기식' : cq <= 65 ? '균형 접촉' : cq <= 75 ? '단단한 접촉' : '압착·과접촉';
+  /* v5.5 — 접촉률 라벨·색도 장르 목표 범위를 기준으로 */
+  const gtc = genre55Cq();
+  const cqLab = cq < gtc[0] - 8 ? '기식성 (덜 닫힘)' : cq < gtc[0] ? '약간 기식' : cq <= gtc[1] ? '목표 범위 접촉' : cq <= gtc[1] + 10 ? '단단한 접촉' : '압착·과접촉';
+  const cqOk55 = cq >= gtc[0] && cq <= gtc[1] + 5;
   txt('v5CqSub', cqLab);
   txt('coreCqSub', cqLab);
-  v5Tone($('v5CqSub'), cq >= 45 && cq <= 65 ? 'good' : 'warn');
-  v5Tone($('coreCqSub'), cq >= 45 && cq <= 65 ? 'good' : 'warn');
+  v5Tone($('v5CqSub'), cqOk55 ? 'good' : 'warn');
+  v5Tone($('coreCqSub'), cqOk55 ? 'good' : 'warn');
 
   /* ① 비음 */
   const nas = Math.round(s.nasal);
@@ -10214,6 +10219,10 @@ function genre55Band() {
   const g = GENRES55[ST55.genre] || GENRES55.opera;
   return { lo: g.band[0], hi: g.band[1], cue: g.cue, kr: g.kr, cq: g.cq };
 }
+function genre55Cq() {
+  const g = GENRES55[ST55.genre] || GENRES55.opera;
+  return g.cq;
+}
 
 /* ---------------- 3분 워밍업 ---------------- */
 function warm55ListPaint() {
@@ -11907,6 +11916,7 @@ async function boot() {
     v5scan: () => { v5ScanFlows(); return JSON.parse(JSON.stringify({ flows: S.live.flows, legato: S.live.legatoHist.slice(-4), rec: S.live.recHist.slice(-4), prep: S.live.prepHist.slice(-4), onset: S.live.onsetHist.slice(-4) })); },
     v5dbg: (n) => S.live.frames.slice(-(n || 60)).map((f) => ({ t: +f.t.toFixed(2), f0: Math.round(f.f0), vk: f.vkey, vc: f.vconf == null ? null : +f.vconf.toFixed(2), f1: Math.round(f.f1), f2: Math.round(f.f2), cq: f.cq == null ? null : Math.round(f.cq), nas: f.nasal == null ? null : Math.round(f.nasal), pal: f.palatal == null ? null : Math.round(f.palatal), lv: +(f.level || 0).toFixed(3), v: !!f.voiced })),
     v5stop: () => { v5DrillStop(); return true; },
+    st55raw: () => ST55,
     st55: () => ({
       genre: ST55.genre, genreBand: genre55Band(), tab: ST55.tab,
       monitor: ST55.monitor, trans: ST55.pnTrans, bpm: PN.bpm,
