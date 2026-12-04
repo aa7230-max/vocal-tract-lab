@@ -1382,9 +1382,9 @@ body {
 }
 
 /* ============================================================
-   Galaxy Z Fold — unfolded (640–1024): compact 2-column cockpit
+   Galaxy Z Fold · 넓은 펼침 — 2열 (540–1024): compact 2-column cockpit
    ============================================================ */
-@media (min-width: 640px) and (max-width: 1024px) {
+@media (min-width: 540px) and (max-width: 1024px) {
   .app { padding-left: 12px; padding-right: 12px; }
   .topbar { margin: 0 -12px; padding-left: 12px; padding-right: 12px; padding-bottom: 8px; }
   .main { gap: 10px; padding-top: 8px; }
@@ -2082,9 +2082,9 @@ body {
 }
 
 /* ============================================================
-   Z Fold unfolded (640 – 1024): left face / right numbers+model
+   Z Fold unfolded (540 – 1024): left face / right numbers+model
    ============================================================ */
-@media (min-width: 640px) and (max-width: 1024px) {
+@media (min-width: 540px) and (max-width: 1024px) {
   .studio {
     display: grid;
     grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
@@ -2142,7 +2142,7 @@ body {
 }
 
 /* ---------- coach / tension / passaggio row ---------- */
-@media (min-width: 640px) {
+@media (min-width: 540px) {
   .cockpit > .ck-b {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2197,7 +2197,7 @@ body {
 }
 
 /* ---------- 짧은 화면: 스튜디오를 한 화면에 ---------- */
-@media (min-width: 640px) and (max-height: 820px) {
+@media (min-width: 540px) and (max-height: 820px) {
   .anatomy .glottis-screen, .anatomy .sagittal-screen { height: 112px; }
   .anatomy .state-strip, .anatomy .card-head p { display: none; }
   .metrics-card, .anatomy, .cam-card { padding: 9px; }
@@ -2212,7 +2212,7 @@ body {
   .anatomy .glottis-screen, .anatomy .sagittal-screen { height: 116px; }
 }
 
-@media (min-width: 640px) and (max-height: 820px) {
+@media (min-width: 540px) and (max-height: 820px) {
   .anatomy .glottis-screen, .anatomy .sagittal-screen { height: 104px; }
   .an-tabs .tab { padding: 5px 4px; }
   .an-tabs { margin-bottom: 6px; }
@@ -2230,7 +2230,7 @@ body {
   .la-toggle { min-height: 40px; }
   .upd-btn { min-height: 40px; }
 }
-@media (min-width: 640px) and (max-width: 1024px) {
+@media (min-width: 540px) and (max-width: 1024px) {
   .anatomy .glottis-screen, .anatomy .sagittal-screen { height: 124px; }
 }
 
@@ -2242,13 +2242,13 @@ body {
   .la-toggle { min-height: 36px; }
 }
 
-@media (min-width: 640px) and (max-width: 1024px) {
+@media (min-width: 540px) and (max-width: 1024px) {
   .status-line { display: none; }
   .anatomy .glottis-screen, .anatomy .sagittal-screen { height: 120px; }
   .main { padding-top: 6px; }
 }
 
-@media (min-width: 640px) and (max-height: 800px) {
+@media (min-width: 540px) and (max-height: 800px) {
   .anatomy .readout-row { display: none; }
   .anatomy .glottis-screen, .anatomy .sagittal-screen { height: 88px; }
   .metrics-card { padding: 8px; }
@@ -2264,7 +2264,7 @@ body {
 @media (min-width: 1025px) { .la-toggle { min-height: 44px; } }
 @media (max-width: 639px) { .mic-hero { min-height: 44px; } }
 
-@media (min-width: 640px) and (max-width: 1024px) {
+@media (min-width: 540px) and (max-width: 1024px) {
   .anatomy .glottis-screen, .anatomy .sagittal-screen { height: 106px; }
 }
 @media (max-width: 639px) {
@@ -2484,4 +2484,31 @@ body.is-embedded #btnMsDsp { display: none; }
   color: var(--amber);
   border-color: color-mix(in srgb, var(--amber) 45%, var(--line));
   background: color-mix(in srgb, var(--amber) 10%, var(--panel));
+}
+
+/* ============================================================
+   세로 영상 대응 (v4.3.2) — 전면 카메라가 360×480 처럼 세로로 들어오면
+   무대도 세로로 키워 얼굴이 작은 띠가 되지 않게 한다.
+   object-fit: contain 그대로 두고 무대 비율만 바꾸므로 좌표 계산은 동일하다.
+   ============================================================ */
+.cam-stage.is-portrait { aspect-ratio: 3 / 4; max-height: min(44vh, 240px); }
+@media (min-width: 540px) and (max-width: 1024px) {
+  .cam-stage.is-portrait { max-height: 270px; }
+}
+@media (min-width: 1025px) {
+  .cam-stage.is-portrait { max-height: 340px; }
+}
+
+/* 540–639: 2열로 바뀐 좁은 펼침 화면에서는 카메라 무대를 조금 더 키운다 */
+@media (min-width: 540px) and (max-width: 639px) {
+  .cam-stage { aspect-ratio: 4 / 3; max-height: 190px; }
+  .cam-stage.is-portrait { aspect-ratio: 3 / 4; max-height: 230px; }
+}
+
+/* 540–639: 스튜디오(카메라 + 지금 수치 + 성대·혀)만 2열.
+   아래 콕핏까지 2열로 두면 좁은 열 안에서 또 2열이 되어 글자가 세로로 서므로 1열로 둔다. */
+@media (min-width: 540px) and (max-width: 639px) {
+  .cockpit { grid-template-columns: minmax(0, 1fr); }
+  .cockpit > .ck-b { grid-template-columns: minmax(0, 1fr); }
+  .strip, .more { grid-template-columns: minmax(0, 1fr); }
 }

@@ -5721,7 +5721,18 @@ const MP_VER = '0.10.14';
 const MP_MODULE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + MP_VER + '/vision_bundle.mjs';
 const MP_WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + MP_VER + '/wasm';
 const MP_MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+const CAM_WORKER_URL = 'cam-worker.js';
 const BASE_KEY = 'vtl.base.v1';
+
+/* 안드로이드 WebView(APK)인지 — 여기서는 GPU delegate가 WebGL 합성기와 교착되므로 CPU로 바로 간다 */
+function camIsWebView() {
+  try {
+    if (/[?&](apk|android)=?/i.test(location.search || '')) return true;
+    if (/\bwv\b/i.test(navigator.userAgent || '')) return true;
+    if (window.AndroidShell && typeof window.AndroidShell === 'object') return true;
+  } catch (e) { /* ignore */ }
+  return false;
+}
 
 const CAM = {
   on: false,
@@ -5741,6 +5752,11 @@ const CAM = {
   note: '', noteWarn: false,
   mirror: true,
   rect: null,
+  /* --- 전용 Web Worker(얼굴 인식) --- */
+  worker: null, workerOk: false, wOff: false, wDown: false,
+  wbusy: false, wAt: 0, wResultAt: 0, wSent: 0, wSkipped: 0, wFail: 0, wMiss: 0,
+  wDelegate: '', wInitMs: 0, wErr: '', wGpuErr: '',
+  wCanvas: null, paused: false,
 };
 
 function camLoadBaseline() {
@@ -5852,11 +5868,200 @@ function camModelCause(e) {
   return '모듈 로드 실패(' + (name || 'Error') + ')';
 }
 
+/* ---------- 1b. 얼굴 인식을 전용 Worker로 ----------
+   MediaPipe FaceLandmarker를 cam-worker.js 안에서 초기화·추론한다.
+   메인 스레드는 영상 한 장(ImageBitmap)만 넘기고 좌표만 돌려받는다.
+   → 모델을 만드는 동안에도, 추론 중에도 UI 클릭·스크롤·오디오 분석이 멈추지 않는다. */
+function camWorkerKill() {
+  const w = CAM.worker;
+  CAM.worker = null;
+  CAM.workerOk = false;
+  CAM.wbusy = false;
+  if (w) { try { w.terminate(); } catch (e) { /* ignore */ } }
+}
+
+function camWorkerStart() {
+  return new Promise((resolve) => {
+    if (CAM.workerOk) { resolve(true); return; }
+    if (CAM.worker || CAM.wOff || CAM.wDown) { resolve(false); return; }
+    if (/[?&]camworker=0/.test(location.search || '')) { CAM.wErr = 'worker=0'; resolve(false); return; }
+    if (typeof Worker !== 'function') { CAM.wOff = true; CAM.wErr = 'Worker 없음'; resolve(false); return; }
+    let w = null;
+    try {
+      /* 클래식 워커 + 동적 import() — MediaPipe 번들이 내부에서 importScripts 로
+         WASM 로더를 불러오기 때문에 module 워커에서는 그 부분이 막힌다. */
+      w = new Worker(CAM_WORKER_URL);
+    } catch (e) {
+      CAM.wOff = true;
+      CAM.wErr = 'worker 생성 실패: ' + ((e && e.message) || e);
+      resolve(false);
+      return;
+    }
+    CAM.worker = w;
+    CAM.wErr = '';
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => {
+      if (done) return;
+      CAM.wErr = 'worker 초기화 응답 없음(45초)';
+      camWorkerKill();
+      finish(false);
+    }, 45000);
+    w.onerror = (e) => {
+      CAM.wErr = 'worker 오류: ' + ((e && e.message) || (e && e.type) || 'load');
+      if (!CAM.workerOk) { camWorkerKill(); finish(false); }
+      else camWorkerDown('error');
+    };
+    w.onmessageerror = () => { CAM.wErr = 'worker 메시지 오류'; };
+    w.onmessage = (ev) => {
+      const d = (ev && ev.data) || {};
+      if (d.type === 'ready') {
+        CAM.workerOk = true;
+        CAM.wDelegate = d.delegate || 'CPU';
+        CAM.wInitMs = d.ms || 0;
+        CAM.wGpuErr = d.gpuError || '';
+        CAM.model = 'ready';
+        CAM.modelErr = null;
+        camNote('얼굴 인식 준비 완료 · 백그라운드에서 분석해요('
+          + (CAM.wDelegate === 'CPU' ? 'CPU' : 'GPU') + ')'
+          + (CAM.wGpuErr ? ' · GPU를 건너뛰었어요' : '')
+          + ' · 정면을 바라보고 편하게 불러 주세요');
+        camPaint();
+        finish(true);
+        return;
+      }
+      if (d.type === 'result') { camWorkerResult(d); return; }
+      if (d.type === 'fail') {
+        CAM.wErr = (d.name || 'Error') + ': ' + (d.message || '');
+        if (!CAM.workerOk) { camWorkerKill(); CAM.model = 'none'; finish(false); }
+        else camWorkerDown('fail');
+      }
+    };
+    try {
+      w.postMessage({
+        type: 'init', module: MP_MODULE, wasm: MP_WASM, model: MP_MODEL,
+        skipGpu: camIsWebView(), gpuMs: 3500,
+        slowMs: (function () { try { const q = /[?&]wslow=(\d+)/.exec(location.search || ''); return q ? +q[1] : 0; } catch (e) { return 0; } })(),
+      });
+    } catch (e) {
+      CAM.wErr = 'worker init 전송 실패: ' + ((e && e.message) || e);
+      camWorkerKill();
+      finish(false);
+    }
+  });
+}
+
+/* Worker가 준비된 뒤 멈추면(WebView가 Worker를 죽이는 등) 메인 스레드 경로로 내려온다 */
+function camWorkerDown(why) {
+  CAM.wErr = String(why || 'down');
+  if (/[?&]camworker=0/.test(location.search || '')) return;
+  camWorkerKill();
+  CAM.wDown = true;
+  CAM.model = 'none';
+  camNote('백그라운드 얼굴 분석이 멈춰 이 기기에서 바로 분석하도록 바꿨어요 · 버튼은 그대로 쓸 수 있습니다');
+  camPaint();
+  camLoadModelMain().catch(() => {});
+}
+
+/* 메인 스레드 → Worker: 영상 한 장을 작은 ImageBitmap으로 떠서 넘긴다 */
+function camBitmapFrom(v) {
+  const vw = v.videoWidth || 640, vh = v.videoHeight || 480;
+  const s = Math.min(1, 480 / Math.max(vw, vh));
+  const w = Math.max(2, Math.round(vw * s)), h = Math.max(2, Math.round(vh * s));
+  if (typeof OffscreenCanvas !== 'function') return null;
+  let oc = CAM.wCanvas;
+  if (!oc) oc = CAM.wCanvas = new OffscreenCanvas(w, h);
+  if (oc.width !== w || oc.height !== h) { oc.width = w; oc.height = h; }
+  const g = oc.getContext('2d', { alpha: false });
+  if (!g) return null;
+  g.drawImage(v, 0, 0, w, h);
+  return oc.transferToImageBitmap();
+}
+
+function camWorkerFrame(v, now) {
+  if (!CAM.worker) { camWorkerDown('gone'); return; }
+  if (CAM.wbusy) {
+    /* 한 장 추론이 끝나기 전에는 새 프레임을 쌓지 않고 건너뛴다 */
+    CAM.wSkipped++;
+    if (CAM.wAt && now - CAM.wAt > 5000) { camWorkerDown('stall'); return; }
+    camLoopNext(90);
+    return;
+  }
+  let bmp = null;
+  try { bmp = camBitmapFrom(v); } catch (e) { bmp = null; }
+  if (!bmp) {
+    /* OffscreenCanvas가 없는 WebView: createImageBitmap(비동기)로 한 장 */
+    if (typeof createImageBitmap === 'function') {
+      CAM.wbusy = true;
+      CAM.wAt = now;
+      createImageBitmap(v).then((b) => {
+        if (!CAM.worker || !CAM.workerOk) { try { b.close(); } catch (e) { /* ignore */ } CAM.wbusy = false; return; }
+        CAM.wSent++;
+        try { CAM.worker.postMessage({ type: 'frame', bitmap: b, ts: Math.round(performance.now()) }, [b]); }
+        catch (e) { CAM.wbusy = false; try { b.close(); } catch (err) { /* ignore */ } CAM.wFail++; }
+      }).catch(() => { CAM.wbusy = false; CAM.wFail++; });
+      camLoopNext(90);
+      return;
+    }
+    camWorkerDown('bitmap');
+    return;
+  }
+  CAM.wbusy = true;
+  CAM.wAt = now;
+  CAM.wSent++;
+  try {
+    CAM.worker.postMessage({ type: 'frame', bitmap: bmp, ts: Math.round(now) }, [bmp]);
+  } catch (e) {
+    CAM.wbusy = false;
+    CAM.wFail++;
+    try { bmp.close(); } catch (err) { /* ignore */ }
+    if (CAM.wFail > 3) { camWorkerDown('post'); return; }
+    camLoopNext(160);
+    return;
+  }
+  camLoopNext(90);
+}
+
+function camWorkerResult(d) {
+  CAM.wbusy = false;
+  CAM.wResultAt = performance.now();
+  if (!CAM.on) return;
+  const now = performance.now();
+  camFpsTick(now);
+  if (!d.n || !d.lm) {
+    CAM.wMiss++;
+    camDetectMiss(now);
+    camLoopNext(camGapAfter(d.took || 0));
+    return;
+  }
+  CAM.wMiss = 0;
+  const lm = new Array(d.n);
+  for (let i = 0; i < d.n; i++) lm[i] = { x: d.lm[i * 3], y: d.lm[i * 3 + 1], z: d.lm[i * 3 + 2] };
+  camDetectApply(lm, now);
+  camLoopNext(camGapAfter(d.took || 0));
+}
+
 async function camLoadModel() {
   if (CAM.model === 'loading' || CAM.model === 'ready') return CAM.model;
   CAM.model = 'loading';
   camPaint();
-  const gpu = camGpuOk();
+  /* 1순위: 전용 Web Worker — 모델 로딩·추론이 메인 스레드를 전혀 잡지 않는다 */
+  if (await camWorkerStart()) return CAM.model;
+  /* 2순위: Worker를 못 쓰는 브라우저/실패 → 기존 메인 스레드 경로 */
+  if (CAM.model === 'loading') CAM.model = 'none';
+  return camLoadModelMain();
+}
+
+async function camLoadModelMain() {
+  if (CAM.model === 'loading' || CAM.model === 'ready') return CAM.model;
+  CAM.model = 'loading';
+  camPaint();
+  const gpu = camGpuOk() && !camIsWebView();
   CAM.modelGpu = gpu;
   try {
     if (!window.__vtVision) {
@@ -6081,6 +6286,8 @@ function camStop() {
   if (v) { try { v.srcObject = null; } catch (e) { /* ignore */ } }
   CAM.on = false;
   CAM.status = 'off';
+  CAM.wbusy = false;
+  CAM.wMiss = 0; CAM.wSkipped = 0; CAM.wFail = 0;
   CAM.sm = null; CAM.raw = null; CAM.lastLm = null; CAM.delta = null;
   CAM.base = null;
   for (const k of ['cheek', 'mouth', 'pitch']) { CAM.flag[k] = false; CAM.flagAt[k] = 0; }
@@ -6106,14 +6313,19 @@ function camLoop(now) {
   const v = $('camVideo');
   if (!v || v.readyState < 2) { camLoopNext(120); return; }
   if (CAM.paused) { camLoopNext(200); return; }
+  /* Worker가 준비되면 메인 스레드는 프레임을 넘기는 일만 한다 */
+  if (CAM.workerOk) { camWorkerFrame(v, now); return; }
   if (!CAM.lm) { camLoopNext(180); return; }
   const t0 = performance.now();
   camFpsTick(t0);
   camDetect(t0);
-  const took = performance.now() - t0;
+  camLoopNext(camGapAfter(performance.now() - t0));
+}
+
+/* 추론 한 번에 걸린 시간으로 다음 간격을 정한다(90~260ms) — 두 경로(Worker/메인)가 같이 쓴다 */
+function camGapAfter(took) {
   CAM.took = took;
   CAM.iters = (CAM.iters || 0) + 1;
-
   /* 저사양·CPU 폴백: 한 추론이 450ms를 넘는 기기가 2회 연속이면 간격을 350ms로 늘린다 */
   if (took >= 450) { CAM.slowRun = (CAM.slowRun || 0) + 1; CAM.fastRun = 0; }
   else if (took < 200) { CAM.fastRun = (CAM.fastRun || 0) + 1; CAM.slowRun = 0; }
@@ -6124,12 +6336,12 @@ function camLoop(now) {
     camPaint();
   } else if (CAM.slow && CAM.fastRun >= 6) {
     CAM.slow = false;
-    camNote('얼굴 분석이 다시 빨라져 추론 간격을 원래대로 돌렸어요');
+    camNote('얼굴 분석이 예전처럼 빨라져 추론 간격을 되돌렸어요');
     camPaint();
   }
-  const gap = CAM.slow ? 350 : Math.max(90, Math.min(320, took * 1.5));
+  const gap = CAM.slow ? 350 : Math.max(90, Math.min(260, took * 1.5));
   CAM.gap = Math.round(gap);
-  camLoopNext(gap);
+  return gap;
 }
 
 function camDetect(now) {
@@ -6144,12 +6356,20 @@ function camDetect(now) {
     return;
   }
   const lms = res && res.faceLandmarks && res.faceLandmarks[0];
-  if (!lms || lms.length < 468) {
-    /* 1.4초 넘게 유효한 얼굴 프레임이 없을 때만 '얼굴 없음'으로 본다 */
-    if (CAM.faceAt && now - CAM.faceAt > 1400) { CAM.faceAt = 0; camPaint(); }
-    return;
-  }
-  const m = FM.compute(lms, v.videoWidth || 640, v.videoHeight || 480);
+  if (!lms || lms.length < 468) { camDetectMiss(now); return; }
+  camDetectApply(lms, now, v.videoWidth || 640, v.videoHeight || 480);
+}
+
+/* 1.4초 넘게 유효한 얼굴 프레임이 없을 때만 '얼굴 없음'으로 본다 */
+function camDetectMiss(now) {
+  if (CAM.faceAt && now - CAM.faceAt > 1400) { CAM.faceAt = 0; camPaint(); }
+}
+
+/* 랜드마크 배열(정규화 좌표) → 지표 계산·스무딩·기준 비교 (Worker/메인 공통) */
+function camDetectApply(lms, now, vw0, vh0) {
+  const v = $('camVideo');
+  const vw = vw0 || (v && v.videoWidth) || 640, vh = vh0 || (v && v.videoHeight) || 480;
+  const m = FM.compute(lms, vw, vh);
   CAM.frames++;
   if (!m.valid) {
     CAM.bad++;
@@ -6316,6 +6536,38 @@ function camFinishBaseline() {
   camPaint();
 }
 
+/* 영상이 실제로 그려지는 사각형 — object-fit: contain/cover 를 계산해
+   세로 영상의 좌우(또는 위아래) 레터박스까지 정확히 맞춘다. */
+function camObjectFit(v) {
+  try {
+    const f = getComputedStyle(v).objectFit;
+    if (f === 'cover' || f === 'fill' || f === 'none' || f === 'scale-down') return f;
+  } catch (e) { /* ignore */ }
+  return 'contain';
+}
+
+function camVideoRect(v, cv, sz) {
+  const vw = v.videoWidth || 640, vh = v.videoHeight || 480;
+  let bw = sz.w, bh = sz.h, bx = 0, by = 0;
+  try {
+    const vr = v.getBoundingClientRect();
+    const cr = cv.getBoundingClientRect();
+    if (vr.width > 1 && vr.height > 1) {
+      bw = vr.width; bh = vr.height;
+      bx = vr.left - cr.left; by = vr.top - cr.top;
+    }
+  } catch (e) { /* ignore */ }
+  const fit = camObjectFit(v);
+  let dw, dh;
+  if (fit === 'fill') { dw = bw; dh = bh; }
+  else {
+    const sc = fit === 'cover' ? Math.max(bw / vw, bh / vh) : Math.min(bw / vw, bh / vh);
+    dw = vw * sc; dh = vh * sc;
+  }
+  /* object-position 기본값(가운데) — 영상은 이 사각형 안에 그려진다 */
+  return { ox: bx + (bw - dw) / 2, oy: by + (bh - dh) / 2, dw, dh, vw, vh, fit };
+}
+
 /* ---------- 3. 오버레이 그리기 ---------- */
 function camDraw() {
   const cv = $('camOverlay');
@@ -6331,14 +6583,17 @@ function camDraw() {
   g.clearRect(0, 0, sz.w, sz.h);
   const v = $('camVideo');
   if (!CAM.on || !v || v.readyState < 2) { CAM.rect = null; return; }
-  const vw = v.videoWidth || 640, vh = v.videoHeight || 480;
-  const sc = Math.min(sz.w / vw, sz.h / vh);
-  const dw = vw * sc, dh = vh * sc;
-  const ox = (sz.w - dw) / 2, oy = (sz.h - dh) / 2;
-  CAM.rect = { ox, oy, dw, dh };
+  const r = camVideoRect(v, cv, sz);
+  CAM.rect = r;
+  /* 세로 영상이면 무대도 세로로 — 좌표 계산은 그대로 contain 사각형을 따른다 */
+  const stage = cv.parentElement;
+  if (stage && stage.classList) {
+    const portrait = r.vh > r.vw * 1.02;
+    if (stage.classList.contains('is-portrait') !== portrait) stage.classList.toggle('is-portrait', portrait);
+  }
   if (!CAM.lastLm) return;
-  paintFace(g, (p) => ({ x: ox + (CAM.mirror ? 1 - p.x : p.x) * dw, y: oy + p.y * dh }), CAM.lastLm, {
-    flags: CAM.flag, delta: CAM.delta, w: sz.w, h: sz.h,
+  paintFace(g, (p) => ({ x: r.ox + (CAM.mirror ? 1 - p.x : p.x) * r.dw, y: r.oy + p.y * r.dh }), CAM.lastLm, {
+    flags: CAM.flag, delta: CAM.delta, w: sz.w, h: sz.h, clip: r,
     ratio: CAM.sm && CAM.sm.mouthRatio > 0 ? CAM.sm.mouthRatio : null,
     target: camMouthTarget(),
   });
@@ -6483,9 +6738,24 @@ function paintFace(g, map, lm, o) {
   const gh = clamp(mw * 1.55, 30, 96);
   const labW = fnt * 4.6;
   const cheekEdge = Math.max(cheekPts[0].c.x, cheekPts[1].c.x) + px(4.4) + px(5);
+  /* 세로 영상에서도 게이지·글자가 레터박스(검은 여백)로 넘치지 않게 — 실제 영상 사각형 안에 둔다 */
+  const cb = (o && o.clip) || null;
+  const edgeL = cb ? cb.ox : 0;
+  const edgeR = cb ? cb.ox + cb.dw : (W || 0);
+  const edgeT = cb ? cb.oy : 0;
+  const edgeB = cb ? cb.oy + cb.dh : (H || 200);
   let gx = Math.max(Math.max(cL.x, cR.x) + px(12), cheekEdge);
-  if (W && gx + gw + labW > W - 4) gx = Math.max(4, minX - px(12) - gw - labW);
-  const gy = clamp(cy - gh / 2, fnt + 12, Math.max(fnt + 12, (H || 200) - gh - 6));
+  const need = gw + labW + px(3);
+  if (edgeR && gx + need > edgeR - 4) gx = Math.max(edgeL + 3, minX - px(12) - need);
+  /* 세로 영상처럼 영상 폭이 좁으면 글자가 레터박스(검은 여백)에 걸친다 —
+     점선·게이지는 얼굴을 가리지 않게 영상 바로 밖 빈자리로 내보낸다 */
+  const canvasR = (W || edgeR) - 3;
+  if (edgeR && (gx + need > edgeR - 4 || gx < edgeL + 1)) {
+    if (edgeR + 5 + need <= canvasR) gx = edgeR + 5;
+    else if (edgeL - need - 5 >= 3) gx = edgeL - need - 5;
+    else gx = clamp(gx, 3, Math.max(3, canvasR - need));
+  }
+  const gy = clamp(cy - gh / 2, edgeT + fnt + 12, Math.max(edgeT + fnt + 12, edgeB - gh - 6));
   const fr = (v) => clamp(v / 0.8, 0, 1);
 
   g.fillStyle = 'rgba(3,10,16,.72)';
@@ -7065,6 +7335,7 @@ function recDraw(now) {
     if (CAM.lastLm) {
       paintFace(g, (p) => ({ x: ox + (1 - p.x) * dw, y: oy + p.y * dh }), CAM.lastLm, {
         flags: CAM.flag, delta: CAM.delta, s: dw / vw, w: W, h: H,
+        clip: { ox, oy, dw, dh },
         ratio: CAM.sm && CAM.sm.mouthRatio > 0 ? CAM.sm.mouthRatio : null,
         target: camMouthTarget(),
       });
@@ -7772,6 +8043,7 @@ function studioHooks() {
         on: CAM.on, status: CAM.status, model: CAM.model, modelErr: CAM.modelErr,
         frames: CAM.frames, bad: CAM.bad, fps: CAM.fps, dt: Math.round(CAM.dt || 0), freshMs: Math.round(camFreshMs()),
         took: +(CAM.took || 0).toFixed(1), gap: CAM.gap || 0, slow: !!CAM.slow, iters: CAM.iters || 0,
+        worker: CAM.workerOk ? (CAM.wDelegate || 'CPU') : 'off', wErr: CAM.wErr || '', wSent: CAM.wSent || 0, wSkipped: CAM.wSkipped || 0,
         target: +camMouthTarget().toFixed(3),
         lm: CAM.lastLm ? [13, 14, 61, 291, 1, 50, 280, 116, 345, 33, 263].map((i) => [+CAM.lastLm[i].x.toFixed(3), +CAM.lastLm[i].y.toFixed(3)]) : null,
         faceAge: CAM.faceAt ? Math.round(performance.now() - CAM.faceAt) : -1,
@@ -7784,6 +8056,12 @@ function studioHooks() {
         rect: CAM.rect ? { ox: Math.round(CAM.rect.ox), oy: Math.round(CAM.rect.oy), dw: Math.round(CAM.rect.dw), dh: Math.round(CAM.rect.dh) } : null,
       }),
       baseline: () => CAM.baseline,
+      worker: () => ({
+        ok: CAM.workerOk, delegate: CAM.wDelegate, initMs: CAM.wInitMs,
+        gpuErr: CAM.wGpuErr, err: CAM.wErr, sent: CAM.wSent || 0, skipped: CAM.wSkipped || 0,
+        busy: !!CAM.wbusy, miss: CAM.wMiss || 0, down: !!CAM.wDown, off: !!CAM.wOff,
+        mainModel: CAM.model,
+      }),
       setBaseline: (b) => { CAM.baseline = b; CAM.ref = b; CAM.refKind = b ? 'saved' : 'none'; camSaveBaseline(b); },
       startBase: baseToggle,
       advice: () => camAdvice(),
@@ -7792,6 +8070,8 @@ function studioHooks() {
       /* 테스트 전용: 추론이 느린 기기를 흉내 낸다 — detectForVideo 가 ms 만큼 메인 스레드를 잡는다 */
       slowModel: (ms) => {
         const delay = Math.max(0, ms || 0);
+        /* 느린 기기 흥내 — Worker가 있으면 멈추고 메인 스레드 모델로 바꾼다 */
+        if (CAM.worker) camWorkerKill(); CAM.workerOk = false;
         CAM.lm = {
           detectForVideo: () => {
             const t0 = performance.now();
@@ -7806,7 +8086,7 @@ function studioHooks() {
         return { delay };
       },
       /* 테스트 전용: 추론 시간만 보도록 실제 얼굴 결과를 비운다 */
-      clearModel: () => { CAM.lm = null; CAM.model = 'none'; camPaint(); return true; },
+      clearModel: () => { CAM.lm = null; if (CAM.worker) camWorkerKill(); CAM.model = 'none'; camPaint(); return true; },
     },
     rec: {
       start: recStart,
