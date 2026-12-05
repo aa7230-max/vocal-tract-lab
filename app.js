@@ -776,7 +776,7 @@ function vibratoScan(frames) {
    '추정'입니다. EGG(전기성문파형), 후두경, MRI 실측이 아닙니다.
    UI에서도 항상 '음향 추정'으로 표시합니다.
    ============================================================ */
-const V5_VERSION = '6.0.0';
+const V5_VERSION = '6.0.1';
 
 /* 대역 평균 파워(dB) — 스펙트럼은 dB라서 파워로 되돌려 평균한다 */
 function specBandDb(spec, binHz, lo, hi, n) {
@@ -1524,7 +1524,7 @@ const GL = {
 };
 
 function drawGlottis(g, W, H, st) {
-  const p = st.phase % 1;
+  const p = (st.phase || 0) % 1;
   const reg = REGISTERS[st.reg] || REGISTERS.M2;
   const stretch = clamp(st.stretch == null ? 0.3 : st.stretch, 0, 1);
   const add = clamp(st.add == null ? 0.5 : st.add, 0, 1);
@@ -1547,7 +1547,7 @@ function drawGlottis(g, W, H, st) {
   if (p < oq) open01 = 0.5 * (1 - Math.cos((Math.PI * p) / oq));
   else open01 = 0.5 * (1 + Math.cos((Math.PI * (p - oq)) / (1 - oq)));
   open01 = clamp(open01, 0, 1);
-  /* 호흡 대기: 진동을 멈추고 앞(전)은 활짝, 뒤(후)는 붙는 V자 열림 자세로 정착 */
+  /* 호흡 대기: 진동을 멈추고 앞(전교련)은 붙고 뒤(피열연골)는 활짝 벌어지는 V자 자세로 정착 */
   const openQ = clamp(lerp(open01, 1, rest), 0, 1);
   const lvl = clamp(st.level == null ? 0.6 : st.level, 0.08, 1);
 
@@ -1603,10 +1603,10 @@ function drawGlottis(g, W, H, st) {
   const bodyIn = (0.78 + 0.22 * taV) * (1 + 0.02 * taN);
   const thin = 0.76 + 0.5 * taV;
   const nSeg = 54;
-  /* 호흡 대기 V자: 앞은 열리고 뒤(피열연골)는 붙는 모양 */
-  const vFac = (y) => lerp(1, clamp((0.35 - y) / 1.05, 0.02, 1), rest);
+  /* 호흡 대기 V자: 앞(전교련, y=-1)은 맞닿고 뒤(피열연골, y=+1)가 gapMax×1.45로 활짝 열린다 */
+  const vShape = (y) => clamp(1.45 * Math.pow(clamp((y + 1) / 2, 0, 1), 1.15), 0, 1.45);
   const edgeX = (y, s) => {
-    const gap = gapMax * taper(y) * vFac(y);
+    const gap = gapMax * lerp(taper(y), vShape(y), rest);
     const wave = waveAmp * Math.sin(TAU * 1.4 * p - y * 2.1) * taper(y);
     return s * Math.max(0.6, gap + wave);
   };
@@ -1746,9 +1746,9 @@ function drawGlottis(g, W, H, st) {
     g.fill();
   }
 
-  /* 성문 틈(바람 누출)과 과압 접촉 — 실시간 모양·색 표시 */
-  const leak = !!st.leak;
-  const press = !!st.press;
+  /* 성문 틈(바람 누출)과 과압 접촉 — 발성 중에만 표시(호흡 대기에는 그리지 않는다) */
+  const leak = !!st.leak && rest < 0.45;
+  const press = !!st.press && rest < 0.45;
   if (leak) {
     const yTop = ry * ySpan * 0.46;
     const yBot = ry * ySpan * 0.90;
@@ -2934,6 +2934,7 @@ const S = {
   playing: false,
   sourceName: '내장 데모',
   animT: 0,
+  gPhase: 0,
   lastF0: 440,
   shape: { height: 0.10, front: 0.05, round: 0, jaw: 1 },
   genToken: 0,
@@ -3108,6 +3109,15 @@ function syncTransport() {
 function setSourceChip(name) {
   S.sourceName = name;
   $('sourceLabel').textContent = name;
+}
+
+/* v6.0.1 — 마이크를 아직 켜지 않았는데 '내장 데모'로 보이던 문제.
+   데모/파일을 실제로 재생 중일 때만 데모 라벨을 쓰고, 그 전에는 '마이크 대기'로 시작한다. */
+function v601SourceChip() {
+  if (S.mode !== 'sim') return;
+  const want = S.playing ? '내장 데모 · ' + noteLabel(midiToFreq(S.sim.midi)) : '마이크 대기';
+  const el = $('sourceLabel');
+  if (el && el.textContent !== want) setSourceChip(want);
 }
 
 function updateSimControls() {
@@ -3332,6 +3342,14 @@ const LIVE_SPEC_HZ = 16000 / 512;
 const LIVE_ROWS = 180;
 /* 이 정도 크기(-48 dBFS)만 들어와도 '소리 입력 중'으로 바로 반응한다 */
 const INPUT_DB_THRESH = -48;
+/* v6.0.1 — 방 소음만으로 '소리 입력 중'이라 말하지 않도록,
+   학습한 소음 바닥보다 6dB 위일 때만 입력이 살아 있는 것으로 본다. */
+function liveInputAlive(nowMs) {
+  const L = S.live;
+  if (!L.active || !L.inAt || (nowMs - L.inAt) >= INPUT_FRESH_MS) return false;
+  const floorDb = 20 * Math.log10(Math.max(1e-7, L.noiseFloor || 0.004));
+  return L.inDb > Math.max(INPUT_DB_THRESH, floorDb + 6);
+}
 /* 입력이 살아 있다고 볼 최근 시간 */
 const INPUT_FRESH_MS = 320;
 const MIC_HINT = '탭하면 마이크를 켭니다';
@@ -3452,6 +3470,9 @@ function liveReset() {
   L.lastSummary = 0;
   L.lastReport = 0;
   L.noiseFloor = 0.002;
+  L.nfLearnUntil = 0;
+  L.nfLearnArr = null;
+  L.nfLearnN = 0;
   L.voiceRun = 0;
   L.inDb = -120;
   L.inAt = 0;
@@ -3607,6 +3628,10 @@ async function startMic(opts) {
   }
   pause();
   liveReset();
+  /* v6.0.1 — 첫 400ms 동안 방 소음 바닥을 학습한다(그동안은 무음으로 간주) */
+  L.nfLearnUntil = performance.now() + 400;
+  L.nfLearnArr = null;
+  L.nfLearnN = 0;
   S.session = { events: [] };
   if (ctx.state !== 'running') { try { await ctx.resume(); } catch (e) { /* ignore */ } }
   L.stream = stream;
@@ -3690,10 +3715,36 @@ function tickLive(nowMs) {
   }
 
   /* adaptive noise floor: tracked from quiet stretches, so room noise and
-     consonants are not read as a vowel. Speech needs ~2.4x the floor. */
-  if (!L.noiseFloor) L.noiseFloor = 0.002;
-  if (rms < L.noiseFloor * 1.8) L.noiseFloor = L.noiseFloor * 0.9 + rms * 0.1;
-  else L.noiseFloor = Math.min(L.noiseFloor * 1.0006 + 1e-7, 0.03);
+     consonants are not read as a vowel. Speech needs ~2.4x the floor.
+     v6.0.1 — 마이크를 켠 첫 400ms에 방 소음 바닥을 빠르게 학습한다. 예전에는
+     0.002에서 몇 분에 걸쳐 조금씩만 올라가서, Z 폴드의 방 소음(-42~-36dBFS)만으로도
+     하루 종일 '발성 중'으로 오인됐다. */
+  if (!L.noiseFloor) L.noiseFloor = 0.004;
+  if (L.nfLearnUntil && nowMs < L.nfLearnUntil) {
+    /* 학습 구간: 프레임별 rms를 모아 중간값을 방 소음 바닥으로 삼는다.
+       (마이크 시작 직후 몇 프레임의 디지털 무음에 바닥이 끌려가지 않도록 최소값 대신 중간값) */
+    if (rms > 1e-5) {
+      if (!L.nfLearnArr) L.nfLearnArr = [];
+      if (L.nfLearnArr.length < 24) L.nfLearnArr.push(rms);
+      if (L.nfLearnArr.length >= 3) {
+        const med = median(L.nfLearnArr.slice());
+        L.noiseFloor = clamp(med * 1.12, 0.0008, 0.02);
+      }
+    }
+    L.nfLearnN = (L.nfLearnN || 0) + 1;
+  } else {
+    if (L.nfLearnUntil) {
+      /* 학습 종료 — 방 소음 바닥을 확정하고, 이후에는 비발성 구간에서만 아주 천천히 따라간다 */
+      L.nfLearnUntil = 0;
+      if (L.nfLearnArr && L.nfLearnArr.length >= 3) {
+        L.noiseFloor = clamp(median(L.nfLearnArr.slice()) * 1.12, 0.0008, 0.02);
+      }
+      L.nfLearnArr = null;
+    }
+    if (rms < L.noiseFloor * 2.5) L.noiseFloor = L.noiseFloor * 0.92 + rms * 0.08;
+    else if (rms < L.noiseFloor * 4) L.noiseFloor = Math.min(L.noiseFloor * 1.0004 + 1e-7, 0.02);
+    L.noiseFloor = clamp(L.noiseFloor, 0.0008, 0.02);
+  }
   const gate = Math.max(0.0045, L.noiseFloor * (L.gateMul || 2.4));
   /* 배경음 대비 신호비(SNR) — 반주·환경 소음이 섞여도 이 선을 넘어야 발성으로 본다.
      부드러운 가성·시작음을 놓치지 않도록 예전 9dB에서 5.5dB로 낮춰다. */
@@ -4757,8 +4808,7 @@ function updateLiveAlert(nowMs) {
   const voiced = alertVoiceNow() && ev && ev.f0 > 0;
   const L = S.live;
   /* 음정이 확정되기 전이라도 소리가 들어오고 있으면 바로 반응한다 */
-  const inputAlive = !!(S.mode === 'live' && L.active && L.inAt
-    && (now - L.inAt) < INPUT_FRESH_MS && L.inDb > INPUT_DB_THRESH);
+  const inputAlive = !!(S.mode === 'live' && liveInputAlive(now));
 
   if (!voiced && L.deadAudio) {
     paintAlert({
@@ -6070,10 +6120,19 @@ function drawFoldSide(g, W, H, st) {
     g.restore();
   }
 
-  /* 접촉면 (닫힘 면적) — 균형은 청록, 과압은 주홍 발광, 누출은 시안 틈 */
+  /* 접촉면 (닫힘 면적) — 발성 중에만 그린다. 호흡 대기(rest>0.45)에는 성대가 떨어져 있으므로
+     접촉면·압력선·누출 표시를 일절 그리지 않는다 */
   const cw = len * (0.16 + 0.42 * contact);
   const cx0 = W / 2 - cw / 2, cx1 = W / 2 + cw / 2;
-  if (press) {
+  if (rest > 0.45) {
+    /* 호흡 대기 — 접촉 없음 */
+    g.save();
+    g.setLineDash([2, 4]);
+    g.strokeStyle = 'rgba(150,240,225,0.18)';
+    g.lineWidth = 1;
+    g.beginPath(); g.moveTo(cx0, cy); g.lineTo(cx1, cy); g.stroke();
+    g.restore();
+  } else if (press) {
     g.save();
     g.globalCompositeOperation = 'lighter';
     const pg = g.createLinearGradient(0, cy - thick * 0.5, 0, cy + thick * 0.5);
@@ -6140,7 +6199,7 @@ function drawFoldSide(g, W, H, st) {
   g.fillText('두께 ' + Math.round(taV * 100) + '%', W - 3, cy + thick * 0.5 + 14);
   g.textAlign = 'left';
   g.fillStyle = 'rgba(190,225,235,0.6)';
-  g.fillText(rest > 0.5 ? '호흡 대기' : '접촉 면적 ' + Math.round(contact * 100) + '%', 4, H - 4);
+  g.fillText(rest > 0.45 ? '호흡 대기 · 접촉 없음' : '접촉 면적 ' + Math.round(contact * 100) + '%', 4, H - 4);
   g.fillStyle = 'rgba(190,225,235,0.4)';
   g.textAlign = 'left';
   g.fillText('전(앞) → 후(뒤)', 4, 10);
@@ -6152,8 +6211,9 @@ function drawFoldSide(g, W, H, st) {
    v6.0 — 음성 활동 추적(무음이면 진동 정지) · 음정-두께 곡선
    ============================================================ */
 const V6 = {
-  gateDb: -46,        /* 유효 음성 임계 (−46 dBFS) */
-  gateRms: 0.005,
+  gateDb: -36,        /* 유효 음성 순간 레벨 하한 (−36 dBFS) — 방 소음(−42~−36)보다 위 */
+  gateRms: 0.016,     /* −36 dBFS */
+  nfMul: 3.6,         /* 방 소음 바닥의 3.6배 이상이어야 발성 에너지로 본다 */
   releaseMs: 72,      /* 릴리스 60~80ms */
   on: false,
   lastAt: 0,
@@ -6194,18 +6254,25 @@ function v6InputRms() {
 /* 발성 중인가 — 무음이면 성대 진동을 멈춘다 */
 function v6VoiceActive(now, fr) {
   if (S.mode !== 'live' || !S.live.active) {
-    V6.on = true;
-    V6.rest = 0;
+    /* v6.0.1 — 마이크 대기·데모 정지 상태에서는 성대를 진동시키지 않는다.
+       데모/파일을 실제로 재생 중일 때만 발성 상태로 그린다. */
+    const demoRun = !!S.playing;
+    V6.on = demoRun;
+    V6.rest = demoRun ? 0 : 1;
     V6.instRms = 0;
-    return true;
+    return demoRun;
   }
   const L = S.live;
   const rms = v6InputRms();
   V6.instRms = rms;
   V6.instDb = 20 * Math.log10(Math.max(1e-7, rms));
-  const gate = Math.max(0.0045, (L.noiseFloor || 0.002) * (L.gateMul || 2.4)) * 1.12;
-  const loud = rms > Math.max(gate, V6.gateRms) && V6.instDb > V6.gateDb;
-  const voiced = !!(fr && fr.f0 > 0 && fr.voiced && fr.conf >= 0.42);
+  /* v6.0.1 — 방 소음만으로는 성대가 절대 닫히지 않는다.
+     (1) 명확한 발성 에너지: 방 소음 바닥의 3.6배 이상(최소 0.016 = −36dBFS)이고 −36dBFS 위
+     (2) 또는 음정·성대 진동이 또렷하게 잡힌 프레임(voiced)
+     예전 임계(gateRms 0.005 · −46dBFS)는 Z 폴드의 방 소음을 그대로 발성으로 읽었다. */
+  const needRms = Math.max(V6.gateRms, (L.noiseFloor || 0.004) * V6.nfMul);
+  const loud = rms > needRms && V6.instDb > V6.gateDb;
+  const voiced = !!(fr && fr.f0 > 0 && fr.voiced && fr.conf >= 0.44);
   const speaking = loud || voiced;
   if (speaking) V6.lastAt = now;
   V6.on = speaking || (V6.lastAt > 0 && now - V6.lastAt < V6.releaseMs);
@@ -6392,12 +6459,12 @@ function drawPitchThick(g, W, H) {
 /* 8~9Hz로 갱신되는 v6 배지 — 상태 요약·누출/과압·전환 지점 */
 function v6Paint(now) {
   const wait = $('v6Wait');
-  if (wait) wait.hidden = !(V6.rest > 0.45 && S.mode !== 'sim');
+  if (wait) wait.hidden = !(V6.rest > 0.45);
 
   const phys = $('v6Phys');
   if (phys) {
     let t = '성대 상태 —';
-    if (!V6.on && S.mode === 'live') t = '호흡 대기';
+    if (!V6.on) t = '호흡 대기 · 진동 없음';
     else if (V6.ct != null) {
       t = V6.ct <= 35 ? '짧고 두꺼움 (TA 우세)'
         : V6.ct >= 68 ? '길고 얇음 (CT 신전)'
@@ -6411,14 +6478,16 @@ function v6Paint(now) {
   const flow = $('v6Flow');
   const sub = $('v6FlowSub');
   if (flow) {
+    /* v6.0.1 — 호흡 대기에는 지난 발성의 누출/과압 배지를 붙들지 않는다 */
+    const fresh = !!(V6.fresh && V6.on);
     let cls = 'idle', label = '측정 대기', msg = '소리를 내면 성문 틈·과압을 봅니다';
-    if (V6.fresh && V6.leak) {
+    if (fresh && V6.leak) {
       cls = 'leak'; label = '바람 누출';
       msg = '성문 뒤 틈으로 공기가 샙니다 · 접촉을 조금 더 모아 보세요';
-    } else if (V6.fresh && V6.press) {
+    } else if (fresh && V6.press) {
       cls = 'press'; label = '과압 접촉';
       msg = '성대가 세게 맞물려 눌립니다 · 호흡 압력을 조금 풀어 보세요';
-    } else if (V6.fresh) {
+    } else if (fresh) {
       cls = 'balanced'; label = '균형 접촉';
       msg = '맑은 점막파 · 청록 접촉선 · 성문 틈 없음';
     } else if (V6.on && S.mode === 'live') {
@@ -6619,6 +6688,7 @@ function loopFrame(now) {
     hudTimer = now;
     updateHud();
     updateBadges();
+    v601SourceChip();
     updateVoicePanels(ev);
     updateLiveAlert(now);
     updateStudio(ev);
@@ -6862,7 +6932,7 @@ function updateLiveLock() {
   const voiced = !!(fresh && last.f0 > 0 && last.conf > 0.4);
   const nowMs = performance.now();
   /* 음정 확정 전이라도 소리 크기만으로 입력이 살아 있음을 보여 준다 */
-  const inputAlive = !!(L.active && L.inAt && (nowMs - L.inAt) < INPUT_FRESH_MS && L.inDb > INPUT_DB_THRESH);
+  const inputAlive = liveInputAlive(nowMs);
   el.classList.toggle('live', voiced);
   el.classList.toggle('armed', !!(L.active && !voiced));
   el.classList.toggle('idle', !L.active);
@@ -9010,7 +9080,7 @@ function updateStudio(ev) {
 }
 
 /* ---------- 5. 버전 · 업데이트 ---------- */
-const VER = { web: '6.0.0', apk: '', latest: null, busy: false };
+const VER = { web: '6.0.1', apk: '', latest: null, busy: false };
 
 function verParts(v) {
   return String(v || '0').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
