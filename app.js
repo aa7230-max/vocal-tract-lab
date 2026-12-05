@@ -776,7 +776,7 @@ function vibratoScan(frames) {
    '추정'입니다. EGG(전기성문파형), 후두경, MRI 실측이 아닙니다.
    UI에서도 항상 '음향 추정'으로 표시합니다.
    ============================================================ */
-const V5_VERSION = '6.0.1';
+const V5_VERSION = '6.1.0';
 
 /* 대역 평균 파워(dB) — 스펙트럼은 dB라서 파워로 되돌려 평균한다 */
 function specBandDb(spec, binHz, lo, hi, n) {
@@ -3695,6 +3695,8 @@ function tickLive(nowMs) {
   for (let i = 0; i < L.buf.length; i++) sum += L.buf[i] * L.buf[i];
   /* v5.5 — 방·마이크 캘리브레이션에서 잰 입력 게인을 적용해 기기·거리 차를 맞춘다 */
   const rms = Math.sqrt(sum / L.buf.length) * (L.inputGain || 1);
+  /* v6.1 — 립트릴용 240Hz RMS 포락선 누적 (같은 시간영역 버퍼에서) */
+  try { trillFeed(L, L.buf, sr); } catch (e) { /* ignore */ }
 
   /* 입력 신호 계기 — 음정이 잡히기 전에도 "내 소리가 들어오고 있다"를 바로 보여 준다 */
   const inDb = 20 * Math.log10(Math.max(1e-7, rms));
@@ -6706,6 +6708,8 @@ function loopFrame(now) {
     if (S.mode === 'live' && V6.on && fr && fr.f0 > 0) v6TrailPush(now, fr.f0, V6.ta);
     v6NoteStats(now);
     v6Paint(now);
+    if (fr && fr.f0 > 0) PANEL.lastF0 = fr.f0;
+    panelPaint(ev);
     const fr2 = frameAt(S.playhead);
     $('vowelBadge').textContent = isSim
       ? '설정 [' + VOWELS[S.sim.vowel].sym + '] · 측정 F1·F2'
@@ -9080,7 +9084,7 @@ function updateStudio(ev) {
 }
 
 /* ---------- 5. 버전 · 업데이트 ---------- */
-const VER = { web: '6.0.1', apk: '', latest: null, busy: false };
+const VER = { web: '6.1.0', apk: '', latest: null, busy: false };
 
 function verParts(v) {
   return String(v || '0').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
@@ -12401,52 +12405,891 @@ function st55Boot() {
 /* ============================================================
    v6.0 — 초단순 연습 집중 모드 (기본 화면)
    ============================================================ */
-const FOCUS_KEY = 'vtl.focus.v1';
-const FOC = { on: true };
+/* ============================================================
+   v6.1 — 칸 선택 · 칸 작업실 (숨김 없는 모듈식 UI)
+   v6.0.1의 집중 모드는 패널을 통째로 숨겼다. 이제는 상단 칸 바에서
+   원하는 칸만 켜고 끄며, 첫 진입에는 핵심 5칸이 모두 켜져 있다.
+   기존 카드는 칸 안으로 옮겨 붙이기만 한다(리스너·캔버스 그대로 유지).
+   ============================================================ */
+const PANELS_KEY = 'vtl.panels.v1';
+const PANEL_IDS = ['glottis', 'core', 'mouth', 'passaggio', 'trill', 'tools'];
+const PANEL_CORE = ['glottis', 'core', 'mouth', 'passaggio', 'trill'];
+const PANEL = { on: {}, lastF0: 0, drawAt: 0 };
 
-function focusApply(on, persist) {
-  FOC.on = !!on;
-  document.body.classList.toggle('focus', FOC.on);
-  const b = $('btnFocus');
-  if (b) {
-    b.setAttribute('aria-pressed', FOC.on ? 'true' : 'false');
-    const label = b.querySelector('span:not(.fb-ic)');
-    if (label) label.textContent = FOC.on ? '집중 모드' : '전체 스튜디오';
-    const ic = $('focusIcon');
-    if (ic) ic.textContent = FOC.on ? '🎯' : '🎛️';
-    b.title = FOC.on
-      ? '지금은 집중 모드예요 — 눌러서 전체 스튜디오로'
-      : '지금은 전체 스튜디오예요 — 눌러서 집중 모드로';
-    b.classList.toggle('is-focus', FOC.on);
+/* [칸, 옮길 요소 id, 이 요소 앞에 넣기(없으면 칸 끝)] */
+const PANEL_MOVE = [
+  ['glottis', 'anGlottis', 'cqDeepCard'],
+  ['core', 'coreCard', 'coreDeepCard'],
+  ['core', 'tensionCard', null],
+  ['core', 'metricsCard', null],
+  ['mouth', 'anSagittal', 'vowelMapCard'],
+  ['mouth', 'vowelCard', null],
+  ['mouth', 'spectrumCard', null],
+  ['passaggio', 'passaggioCard', 'pgTechCard'],
+  ['passaggio', 'pmapCard', 'pressureCard'],
+  ['tools', 'camCard', null],
+  ['tools', 'recPanel', null],
+  ['tools', 'pianoPanel', null],
+  ['tools', 'coachCard', null],
+  ['tools', 'timelineCard', null],
+];
+
+function panelSlot(id) {
+  return document.querySelector('.panel[data-panel="' + id + '"] .panel-body');
+}
+
+function panelMoveAll() {
+  /* 지금 이 순간(요약)은 칸 위에 항상 둔다 */
+  const pulse = $('pulseSlot');
+  if (pulse) {
+    for (const id of ['hud', 'coreV5']) {
+      const el = $(id);
+      if (el && el.parentElement !== pulse) pulse.appendChild(el);
+    }
   }
-  if (persist !== false) {
-    try { localStorage.setItem(FOCUS_KEY, FOC.on ? '1' : '0'); } catch (e) { /* ignore */ }
+  for (const row of PANEL_MOVE) {
+    const pid = row[0], id = row[1], before = row[2];
+    const el = $(id), slot = panelSlot(pid);
+    if (!el || !slot) continue;
+    const b = before ? $(before) : null;
+    if (b && b.parentElement === slot) slot.insertBefore(el, b);
+    else slot.appendChild(el);
   }
-  /* 레이아웃이 바뀌면 캔버스 크기가 달라진다 — 다음 프레임에서 다시 맞춘다 */
+}
+
+function panelLoad() {
+  try {
+    const raw = localStorage.getItem(PANELS_KEY);
+    if (raw) {
+      const a = JSON.parse(raw);
+      if (Array.isArray(a)) {
+        const on = PANEL_IDS.filter((id) => a.indexOf(id) >= 0);
+        /* 저장값이 비어 있어도 사용자가 일부러 다 껐을 수 있다 — 그대로 존중 */
+        return on;
+      }
+    }
+  } catch (e) { /* storage unavailable */ }
+  return PANEL_CORE.slice();   /* 첫 진입 = 핵심 5칸 */
+}
+
+function panelSave() {
+  try { localStorage.setItem(PANELS_KEY, JSON.stringify(PANEL_IDS.filter((id) => PANEL.on[id]))); } catch (e) { /* ignore */ }
+}
+
+function panelCount() {
+  return PANEL_IDS.filter((id) => PANEL.on[id]).length;
+}
+
+function panelApply(persist) {
+  for (const id of PANEL_IDS) {
+    const on = !!PANEL.on[id];
+    const p = document.querySelector('.panel[data-panel="' + id + '"]');
+    if (p) p.hidden = !on;
+    const chip = document.querySelector('.pchip[data-panel="' + id + '"]');
+    if (chip) {
+      chip.classList.toggle('is-on', on);
+      chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+  const n = panelCount();
+  const coreOn = PANEL_CORE.every((id) => PANEL.on[id]);
+  const hint = $('pbHint');
+  if (hint) {
+    hint.textContent = n === PANEL_IDS.length
+      ? '6칸 모두 펼침 · 칩을 눌러 끄고 켜기 · 선택은 이 기기에 기억됩니다'
+      : coreOn && n === PANEL_CORE.length
+        ? '핵심 5칸이 모두 켜져 있어요 · 칩을 눌러 끄고 켜면 됩니다 · 선택은 이 기기에 기억됩니다'
+        : '켜진 칸 ' + n + '/6 · ‘모두 펼치기’로 한 번에 볼 수 있어요';
+  }
+  const bc = $('pbCore'), ba = $('pbAll');
+  if (bc) bc.classList.toggle('is-on', coreOn && n === PANEL_CORE.length);
+  if (ba) ba.classList.toggle('is-on', n === PANEL_IDS.length);
+  if (persist !== false) panelSave();
+  panelRedraw();
+}
+
+function panelSet(id, on) {
+  if (PANEL_IDS.indexOf(id) < 0) return;
+  PANEL.on[id] = !!on;
+  panelApply();
+}
+
+function panelRedraw() {
   requestAnimationFrame(() => {
     try { drawVowelChart(); drawRange(); drawTimeline(); } catch (e) { /* ignore */ }
+    try { panelPaint(null); } catch (e) { /* ignore */ }
   });
 }
 
-function focusBoot() {
-  let v = null;
-  try { v = localStorage.getItem(FOCUS_KEY); } catch (e) { v = null; }
-  focusApply(v === null ? true : v === '1', false);   /* 첫 진입 기본값 = 집중 모드 */
-  const b = $('btnFocus');
-  if (b) b.addEventListener('click', () => focusApply(!FOC.on));
+function panelBoot() {
+  panelMoveAll();
+  document.body.classList.add('panel-mode');
+  PANEL.on = {};
+  for (const id of panelLoad()) PANEL.on[id] = true;
+  for (const c of document.querySelectorAll('.pchip[data-panel]')) {
+    c.addEventListener('click', () => panelSet(c.dataset.panel, !PANEL.on[c.dataset.panel]));
+  }
+  const bc = $('pbCore');
+  if (bc) bc.addEventListener('click', () => {
+    for (const id of PANEL_IDS) PANEL.on[id] = PANEL_CORE.indexOf(id) >= 0;
+    panelApply();
+  });
+  const ba = $('pbAll');
+  if (ba) ba.addEventListener('click', () => {
+    for (const id of PANEL_IDS) PANEL.on[id] = true;
+    panelApply();
+  });
+  panelApply(false);
+  /* 3초 드릴 버튼(이제 항상 보임) */
   const fd = $('focusDrillBtn');
   if (fd) fd.addEventListener('click', () => {
     if (DRILL.on) { v5DrillStop(); return; }
     const first = (DRILL.lastItems || []).find((x) => x.goal);
     if (first) v5DrillStart(first.key);
     else {
-      focusApply(false);
       const d = $('foldRx');
       if (d) { d.open = true; try { d.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { d.scrollIntoView(); } }
     }
   });
   const fs = $('focusDrillStop');
   if (fs) fs.addEventListener('click', v5DrillStop);
+}
+
+function focusBoot() { panelBoot(); }   /* boot()가 부르는 기존 이름 유지 */
+
+/* ============================================================
+   v6.1 — 립트릴 정밀 분석
+   analyser의 시간영역 버퍼(8192샘플)를 약 4.2ms 블록으로 나눠 RMS
+   포락선을 240Hz로 1초 남짓 쌓고, 10–45Hz 자기상관으로 입술 떨림
+   주파수·규칙성·유지율을 잰다. 성대 접촉은 최근 1초 프레임의 유성 비율로 본다.
+   ============================================================ */
+const TRILL_RATE = 240;
+const TRILL = { buf: null, n: 0, at: 0, feedAt: 0, hz: null, reg: 0, sustain: 0, depth: 0, voiced: 0, pitch: null, h1h2: null, state: 'idle' };
+
+function trillInit() {
+  if (!TRILL.buf) TRILL.buf = new Float32Array(TRILL_RATE * 2);
+}
+function trillPush(v) {
+  trillInit();
+  const b = TRILL.buf, n = b.length;
+  if (TRILL.n < n) { b[TRILL.n++] = v; } else { b.copyWithin(0, 1); b[n - 1] = v; }
+}
+function trillFeed(L, buf, sr) {
+  if (!buf || !buf.length) return;
+  const block = Math.max(24, Math.round(sr / TRILL_RATE));
+  const blocks = Math.floor(buf.length / block);
+  if (blocks < 6) return;
+  trillInit();
+  /* 틱 사이에 새로 들어온 시간만큼만 넣는다 — 벽시계가 아니라 오디오 시간 기준이라
+     rAF 틱 간격이 흔들려도 240Hz 포락선의 시간축이 정확하다. */
+  const now = performance.now();
+  const elapsed = TRILL.feedAt ? (now - TRILL.feedAt) / 1000 : 0.05;
+  TRILL.feedAt = now;
+  let take = Math.round((elapsed * sr) / block);
+  take = Math.max(1, Math.min(blocks, take));
+  for (let b = blocks - take; b < blocks; b++) {
+    const off = b * block;
+    let s = 0;
+    for (let i = 0; i < block; i++) { const x = buf[off + i] || 0; s += x * x; }
+    trillPush(Math.sqrt(s / block));
+  }
+  TRILL.at = performance.now();
+}
+function trillSeries(count) {
+  const b = TRILL.buf, n = TRILL.n;
+  if (!b || !n) return new Float32Array(0);
+  const k = Math.min(count, n);
+  const out = new Float32Array(k);
+  const start = n - k;
+  for (let i = 0; i < k; i++) out[i] = b[start + i];
+  return out;
+}
+function trillState(t, hz, reg) {
+  const lvl = t.meanDb == null ? (S.live.inDb == null ? -120 : S.live.inDb) : t.meanDb;
+  if (!t.at || performance.now() - t.at > 700 || lvl < -62) return 'idle';
+  if (hz == null || reg < 22) {
+    if (t.depth >= 55 && t.voiced < 25) return 'unvoiced';
+    if (t.depth < 45) return 'still';
+    return 'broken';
+  }
+  if (reg < 45 || t.sustain < 45) return 'broken';
+  if (hz > 33) return 'fast';
+  if (hz < 14 && t.depth > 55 && lvl > -26) return 'press';
+  return t.voiced >= 45 ? 'good' : 'unvoiced';
+}
+function trillAnalyze() {
+  const t = TRILL;
+  const now = performance.now();
+  const W = Math.round(TRILL_RATE * 0.6);
+  if (!t.at || now - t.at > 700 || t.n < W) {
+    if (t.n < W) { t.state = 'idle'; t.hz = null; t.reg = 0; t.sustain = 0; t.depth = 0; }
+    else t.state = trillState(t, null, 0);
+    return t;
+  }
+  const x = trillSeries(W);
+  let mean = 0;
+  for (let i = 0; i < W; i++) mean += x[i];
+  mean /= W;
+  let mx = 0, mn = 1e9, ss = 0;
+  for (let i = 0; i < W; i++) {
+    const d = x[i] - mean;
+    ss += d * d;
+    if (x[i] > mx) mx = x[i];
+    if (x[i] < mn) mn = x[i];
+  }
+  const rms = Math.sqrt(ss / W);
+  t.meanDb = Math.round(20 * Math.log10(Math.max(1e-7, mean)));
+  t.segDepth = [];
+  t.depth = mean > 1e-5 ? Math.round(clamp((mx - mn) / (mean * 1.2), 0, 1) * 100) : 0;
+
+  /* 정규화 자기상관 — lag 5..24 (48~10Hz) */
+  const lo = Math.max(4, Math.floor(TRILL_RATE / 45));
+  const hi = Math.min(W >> 1, Math.ceil(TRILL_RATE / 10));
+  const rs = [];
+  let bestLag = 0, bestR = 0;
+  for (let lag = lo; lag <= hi; lag++) {
+    let num = 0, a = 0, b2 = 0;
+    for (let i = 0; i + lag < W; i++) {
+      const p = x[i] - mean, q = x[i + lag] - mean;
+      num += p * q; a += p * p; b2 += q * q;
+    }
+    const r = a > 1e-12 && b2 > 1e-12 ? num / Math.sqrt(a * b2) : 0;
+    rs.push(r);
+    if (r > bestR) { bestR = r; bestLag = lag; }
+  }
+  let hz = null, reg = 0;
+  if (bestLag && bestR > 0.22 && rms > 0.004) {
+    const i = bestLag - lo;
+    const r0 = i > 0 ? rs[i - 1] : bestR;
+    const r2 = i + 1 < rs.length ? rs[i + 1] : bestR;
+    const den = r0 - 2 * bestR + r2;
+    const delta = Math.abs(den) > 1e-9 ? clamp((0.5 * (r0 - r2)) / den, -0.5, 0.5) : 0;
+    hz = TRILL_RATE / (bestLag + delta);
+    reg = clamp((bestR - 0.22) / 0.6, 0, 1) * 100;
+  }
+
+  /* 유지율 — 0.6초 창을 6조각으로 나눠 변조가 살아 있는 비율 */
+  const per = Math.max(4, Math.floor(W / 6));
+  let seg = 0, good = 0;
+  for (let s0 = 0; s0 + per <= W; s0 += per) {
+    let hi2 = 0, lo2 = 1e9, m2 = 0;
+    for (let i = s0; i < s0 + per; i++) { m2 += x[i]; if (x[i] > hi2) hi2 = x[i]; if (x[i] < lo2) lo2 = x[i]; }
+    m2 /= per;
+    seg++;
+    const sd = m2 > 1e-5 ? (hi2 - lo2) / (m2 * 1.2) : 0;
+    t.segDepth.push(+sd.toFixed(2));
+    if (sd > 0.28) good++;
+  }
+  t.sustain = seg ? Math.round((good / seg) * 100) : 0;
+
+  /* 성대 접촉 — 최근 1초 프레임의 유성 비율 */
+  const fr = S.live.frames.filter((f) => f.t > S.live.now - 1.0);
+  t.voiced = fr.length ? Math.round((fr.filter((f) => f.f0 > 0 && f.conf > 0.5).length / fr.length) * 100) : 0;
+  const ps = fr.filter((f) => f.f0 > 0 && f.conf > 0.55).map((f) => f.f0);
+  if (ps.length >= 3) {
+    const m = median(ps);
+    t.pitch = Math.round(std(ps.map((f) => 1200 * Math.log2(f / m))));
+  } else t.pitch = null;
+  const hs = fr.filter((f) => f.h1h2 != null).map((f) => f.h1h2);
+  t.h1h2 = hs.length >= 3 ? median(hs) : null;
+  t.hz = hz;
+  t.reg = Math.round(reg);
+  t.state = trillState(t, hz, reg);
+  return t;
+}
+
+/* ============================================================
+   v6.1 — 칸별 페인트
+   ============================================================ */
+const VMAP = { cur: null, trail: [] };
+
+function panelErr(part, e) {
+  PANEL.err = PANEL.err || {};
+  const k = part + ': ' + (e && e.message ? e.message : String(e));
+  PANEL.err[k] = (PANEL.err[k] || 0) + 1;
+}
+
+function panelPaint(ev) {
+  if (!document.body.classList.contains('panel-mode')) return;  const now = performance.now();
+  const s = v5Fresh() ? S.live.v5s : null;
+  try { panelPaintCq(s, ev); } catch (e) { panelErr('cq', e); }
+  try { panelPaintCore(ev); } catch (e) { panelErr('core', e); }
+  try { panelPaintMouth(s, ev); } catch (e) { panelErr('mouth', e); }
+  try { panelPaintPass(s, ev); } catch (e) { panelErr('pass', e); }
+  try { panelPaintTrill(now); } catch (e) { panelErr('trill', e); }
+  if (now - (PANEL.drawAt || 0) > 90) {
+    PANEL.drawAt = now;
+    try { drawVowelMap(); } catch (e) { /* ignore */ }
+    try { drawPgzLadder(); } catch (e) { /* ignore */ }
+    try { drawPressure(); } catch (e) { /* ignore */ }
+    try { drawTrillEnvelope(); } catch (e) { /* ignore */ }
+  }
+}
+
+/* ---- 1. 성대 접촉률 심층 ---- */
+function panelPaintCq(s, ev) {
+  const band = genre55Band().cq;
+  const zone = $('cqZone');
+  if (zone) { zone.style.left = band[0] + '%'; zone.style.width = Math.max(8, band[1] - band[0]) + '%'; }
+  const bt = $('cqBandText');
+  if (bt) bt.textContent = '적정 ' + band[0] + '–' + band[1] + '% (' + GENRES55[ST55.genre].kr + ')';
+  const badge = $('cqStateBadge');
+  const needle = $('cqNeedle');
+  const ready = !!(s && ev && ev.f0 > 0);
+  if (!ready) {
+    txt('cqBig', '—');
+    if (needle) needle.style.left = '50%';
+    txt('cqStateBadge', '측정 대기');
+    setTone(badge, 'idle');
+    txt('cqH1H2', '—'); txt('cqTilt', '—'); txt('cqStab', '—');
+    txt('cqZoneLabel', '적정 구간');
+    txt('cqCause', S.live.active ? '소리를 내면 지금 접촉 상태의 원인을 짚어 드립니다' : '실시간 분석을 켜고 소리를 내면 접촉 상태를 분석합니다');
+    txt('cqFix', '접촉률 ' + band[0] + '–' + band[1] + '% 밖이면 바로 할 한 가지를 표시합니다');
+    return;
+  }
+  const cq = Math.round(s.cq);
+  txt('cqBig', String(cq));
+  if (needle) needle.style.left = clamp(s.cq, 0, 100).toFixed(1) + '%';
+  txt('cqZoneLabel', cq >= band[0] && cq <= band[1] ? '적정 구간' : cq < band[0] ? '기식 쪽' : '압착 쪽');
+
+  const h = s.h == null ? null : s.h;
+  txt('cqH1H2', h == null ? '—' : (h >= 0 ? '+' : '') + h.toFixed(1) + ' dB');
+  const tl = ev.tension && ev.tension.bright != null ? ev.tension.bright : null;
+  txt('cqTilt', tl == null ? '—' : tl.toFixed(1) + ' dB');
+  const rec = v5RecentFrames(2.2).filter((f) => f.cq != null && f.f0 > 0).map((f) => f.cq);
+  let stab = null;
+  if (rec.length >= 4) {
+    const m = median(rec);
+    const cv = m > 0.01 ? (std(rec) / m) * 100 : 0;
+    stab = Math.round(clamp(100 - cv * 2.2, 0, 100));
+    txt('cqStab', stab + '%');
+    const el = $('cqStab');
+    if (el) el.title = '접촉 변동성 ' + cv.toFixed(1) + '% · 최근 2초';
+  } else txt('cqStab', '—');
+
+  let key, label, cause, fix;
+  const lowCut = band[0] - 8, highCut = band[1] + 12;
+  if (cq < lowCut || (h != null && h > 9)) {
+    key = 'leak';
+    label = '성문 틈·기식';
+    cause = 'H1−H2 ' + (h == null ? '—' : h.toFixed(1) + 'dB') + ' · 성문이 덜 닫혀 첫 배음에 기식이 섞입니다 (접촉률 ' + cq + '%)';
+    fix = '공기를 조금 덜 내보내고 성대를 살짝 만나는 느낌으로 [아] 3초 — 숨을 참지 말고 얇게 얹으세요';
+  } else if (cq > highCut || (h != null && h < -10)) {
+    key = 'press';
+    label = '과압 압착';
+    cause = 'H1−H2 ' + (h == null ? '—' : h.toFixed(1) + 'dB') + ' · 성대를 눌러 닫아 배음이 깎입니다 (접촉률 ' + cq + '%)';
+    fix = '[흐—으] 5초로 성문을 가볍게 연 뒤 같은 음으로 [아] — 턱·설골을 놓고 하복부 탄성만 씁니다';
+  } else if (cq > band[1] + 3) {
+    key = 'tight';
+    label = '고접촉·벨팅';
+    cause = '접촉률 ' + cq + '% · ' + GENRES55[ST55.genre].kr + ' 적정 ' + band[0] + '–' + band[1] + '%보다 단단한 접촉입니다';
+    fix = '음량을 조금 줄이고 광대·입 공간을 열어 성문 저항을 낮추세요 — 벨팅이면 지금 접촉은 힘을 쓰는 대신 지지로';
+  } else {
+    key = 'good';
+    label = '적정 접촉';
+    cause = '접촉률 ' + cq + '% · ' + GENRES55[ST55.genre].kr + ' 적정 ' + band[0] + '–' + band[1] + '% 안, H1−H2 ' + (h == null ? '—' : h.toFixed(1) + 'dB');
+    fix = '지금 접촉을 유지하며 모음만 [아]→[오]로 바꿔 보세요 — 접촉이 무너지지 않는지 확인';
+  }
+  if (stab != null && stab < 62) {
+    fix += ' · 접촉이 흔들립니다(안정도 ' + stab + '%) — 음량을 고르게, 한 호흡 안에서';
+  }
+  txt('cqStateBadge', label);
+  setTone(badge, key === 'good' ? 'good' : key === 'leak' || key === 'press' ? 'warn' : 'soft');
+  txt('cqCause', cause);
+  txt('cqFix', fix);
+}
+
+/* ---- 2. 코어·아포지오 ---- */
+function panelPaintCore(ev) {
+  const sup = ev ? ev.support : null;
+  const ten = ev ? ev.tension : null;
+  txt('cpSup', sup ? sup.score + '%' : '—');
+  if ($('cpSupBar')) $('cpSupBar').style.width = sup ? clamp(sup.score, 0, 100) + '%' : '0%';
+  txt('cpCv', sup ? Math.round(sup.cv * 100) + '%' : '—');
+  txt('cpRough', sup ? '±' + Math.round(sup.rough) + '¢' : '—');
+  txt('cpBadge', sup ? sup.label : '발성 대기');
+  setTone($('cpBadge'), sup ? (sup.score >= 70 ? 'good' : sup.score >= 45 ? 'soft' : 'warn') : 'idle');
+
+  const z = ev && ev.f0 > 0 ? ev.zone.code : -1;
+  const weak = !!(sup && sup.score < 45);
+  const chain = {
+    toe: z >= 2 || weak,
+    ankle: z >= 2,
+    knee: z >= 2,
+    pelvis: z >= 1 || weak,
+    rib: z >= 0,
+    crown: z >= 2,
+  };
+  for (const el of document.querySelectorAll('#cpChain span')) {
+    const k = el.dataset.k;
+    el.classList.toggle('is-on', !!chain[k]);
+    el.classList.toggle('is-alert', (k === 'pelvis' || k === 'rib') && weak);
+  }
+  const zip = $('cpAlignMsg');
+  if (zip) {
+    zip.textContent = z < 0
+      ? '몸의 정렬은 시각 가이드 — 무릎은 잠그지 않고, 갈비 확장을 이완으로 유지합니다'
+      : z >= 2
+        ? '2차 구간 · 발끝까지 지지선 유지, 골반·둔근으로 바닥을 지탱하고 정수리까지 세웁니다'
+        : z >= 1
+          ? '1차 구간 · 무릎을 잠그지 말고 골반·둔근으로 바닥을 지지, 갈비는 옆으로 연 채'
+          : '낮은 구간 · 갈비·횡격막 확장을 이완으로 유지 — 배로 밀어내지 않습니다';
+  }
+
+  /* 카메라 자세 스캔 */
+  if (CAM.on && CAM.sm) {
+    const p = CAM.sm.pitch, r = CAM.sm.roll;
+    txt('cpPitch', (p >= 0 ? '+' : '') + p.toFixed(0) + '°');
+    txt('cpRoll', (r >= 0 ? '+' : '') + r.toFixed(0) + '°');
+    txt('cpCheek', CAM.delta ? (CAM.delta.liftPct >= 0 ? '+' : '') + CAM.delta.liftPct.toFixed(0) + '%' : '—');
+    const notes = [];
+    if (Math.abs(p) > 10) notes.push(p > 0 ? '고개가 들렸습니다 — 턱을 살짝 당겨 정수리로 세우기' : '고개가 내려갔습니다 — 시선을 정면에');
+    if (Math.abs(r) > 7) notes.push('고개가 기울었습니다 — 양 어깨 높이를 맞추기');
+    if (CAM.delta && CAM.delta.liftPct < -8) notes.push('광대가 처졌습니다 — 윗볼을 올려 웃는 얼굴');
+    const cm = $('cpCamMsg');
+    if (cm) { cm.textContent = notes.length ? notes.join(' · ') : '자세 균형 양호 — 고개·어깨·턱이 정렬돼 있습니다 (영상은 기기 안에서만)'; cm.classList.toggle('warn', notes.length > 0); }
+  } else {
+    txt('cpPitch', '—'); txt('cpRoll', '—'); txt('cpCheek', '—');
+    const cm = $('cpCamMsg');
+    if (cm) { cm.textContent = '카메라를 켜면 목·어깨·턱 기울기를 함께 스캔합니다 (영상은 기기 안에서만)'; cm.classList.remove('warn'); }
+  }
+
+  const adv = $('cpAdvice');
+  if (adv) {
+    let msg, warn = false;
+    if (!sup) msg = S.live.active ? '소리를 조금 길게 내면 지지 안정도를 잽니다' : '실시간 분석을 켜고 소리를 내면 지지·정렬·텐션을 합친 조언이 나옵니다';
+    else if (sup.score < 45) { msg = '갈비 확장 유지가 흔들립니다 — 갈비를 옆으로 연 채 “스” 5초로 천천히 내보내고, 같은 압력으로 [아]'; warn = true; }
+    else if (sup.score < 70) msg = '지지 보통 — 하복부는 밀지 말고 확장된 상태로 버티며 음량을 고르게';
+    else msg = '지지 안정 — 갈비·횡격막 확장이 유지되고 있습니다. 같은 지지로 모음만 바꿔 보세요';
+    if (ten && ten.score > 70) { msg += ' · 목·턱 텐션 ' + ten.score + ' — 어깨를 내리고 턱 힘을 빼세요'; warn = true; }
+    else if (ten && ten.score < 34 && sup && sup.score >= 45) msg += ' · 이완은 좋지만 성문 접촉이 적습니다 — 공기를 조금 줄이세요';
+    adv.textContent = msg;
+    adv.classList.toggle('warn', warn);
+  }
+}
+
+/* ---- 3. 입안·혀·모음 ---- */
+function panelPaintMouth(s, ev) {
+  const sm = S.live.smooth;
+  const cur = (ev && ev.f1 > 0 && ev.f2 > 0)
+    ? { f1: ev.f1, f2: ev.f2 }
+    : (sm && sm.f1 > 0 && sm.f2 > 0 ? { f1: sm.f1, f2: sm.f2 } : null);
+  const ready = !!(s && cur);
+  const badge = $('vmNowBadge');
+  if (ready) {
+    const near = nearestVowel(cur.f1, cur.f2);
+    VMAP.cur = { f1: cur.f1, f2: cur.f2, sym: near ? near.sym : '—' };
+    if (badge) badge.textContent = '[' + (near ? near.sym : '—') + '] 근처';
+    if (VMAP.trail.length === 0 || Math.abs(VMAP.trail[VMAP.trail.length - 1].f1 - cur.f1) > 1) VMAP.trail.push({ f1: cur.f1, f2: cur.f2 });
+    while (VMAP.trail.length > 60) VMAP.trail.shift();
+  } else {
+    VMAP.cur = null;
+    if (badge) badge.textContent = '대기';
+  }
+  const pal = s ? Math.round(s.palatal) : null;
+  txt('vmPalatal', pal == null ? '—' : pal + '%');
+  const rest = pal == null ? null : 100 - pal;
+  const velar = rest == null ? null : Math.round(rest * 0.62);
+  txt('vmVelar', velar == null ? '—' : velar + '%');
+  txt('vmPharynx', rest == null ? '—' : (rest - velar) + '%');
+  const adv = $('vmAdvice');
+  if (!adv) return;
+  if (!ready) {
+    adv.textContent = S.live.active
+      ? (ev && ev.f0 > 0 ? 'F1·F2가 안정되면 모음 위치를 표시합니다 — 모음을 조금 길게 불러 보세요' : '소리를 내면 지금 모음과 혀 위치에 맞는 교정을 표시합니다')
+      : '실시간 분석을 켜고 [이·에·아·오·우]를 이어 부르면 모음별 위치가 채워집니다';
+    adv.classList.remove('warn');
+    return;
+  }
+  const near = ready ? nearestVowel(cur.f1, cur.f2) : null;
+  let msg = '[' + (near ? near.sym : '—') + '] 근처 · F1 ' + Math.round(cur.f1) + ' / F2 ' + Math.round(cur.f2) + ' Hz';
+  let warn = false;
+  if (ev && ev.tongue && ev.tongue.backed) { msg += ' · 혀뿌리가 뒤로 당겨져 소리가 눌립니다 — 혀끝은 아래 치아 뒤, 설대는 넓게'; warn = true; }
+  else if (pal != null && pal < 40) { msg += ' · 연구개 쪽(뒤)으로 기울어요 — 윗니 뒤 경구개에 소리가 닿는 느낌으로'; warn = true; }
+  else if (pal != null && pal > 62) { msg += ' · 앞쪽에만 몰려 있어요 — [오]·[우]로 목 안쪽을 열어 보세요'; warn = true; }
+  else msg += ' · 경구개·연구개 균형 양호, 혀끝·혀등·설대가 떠 있습니다';
+  if (near && (near.key === 'i' || near.key === 'e')) msg += ' · 입꼬리는 옆으로, 턱은 그대로';
+  else if (near && (near.key === 'o' || near.key === 'u')) msg += ' · 입술은 둥글게, 연구개는 높게';
+  adv.textContent = msg;
+  adv.classList.toggle('warn', warn);
+}
+
+/* ---- 4. 빠사지오·압력 ---- */
+function panelPaintPass(s, ev) {
+  const v = voiceType();
+  txt('pgzBadge', v.kr + ' · 1차 ' + v.primoLabel + ' / 2차 ' + v.secLabel);
+  const on = !!(ev && ev.f0 > 0);
+  const zone = ev ? ev.zone : null;
+  txt('pgzNow', on ? (zone.code === 0 ? '저음역' : zone.label) : '—');
+  const f1f0 = ev && ev.f1 > 0 && ev.f0 > 0 ? ev.f1 / ev.f0 : null;
+  txt('pgzF1f0', f1f0 ? f1f0.toFixed(2) + '×f0' : '—');
+  txt('pgzCt', s ? Math.round(s.ct) + '%' : '—');
+
+  const style = styleMode();
+  const lim = style === 'classical' ? 3.4 : 4.6;
+  let cover;
+  if (!on) cover = '1차·2차 구간에서 모음을 둥글게 좁히는 정도를 봅니다';
+  else if (zone.code === 1 || zone.code === 1.5 || zone.code === 2) {
+    cover = f1f0 && f1f0 > lim
+      ? 'F1이 f0의 ' + f1f0.toFixed(1) + '배 — 목표 ' + lim + '배 안쪽으로 모음을 [ɔ] 쪽으로 더 둥글게, 턱은 그대로'
+      : 'F1 ' + (f1f0 ? f1f0.toFixed(1) + '×f0' : '—') + ' · 커버링 안정 — 지금 모음 형태 유지';
+  } else if (zone.code >= 3) cover = '고음역 — 모음 수정(aggiustamento)으로 공명을 위로, 턱 힘은 빼기';
+  else cover = '저음역 — 말하듯 편하게, 다음 경계 전에 모음을 미리 살짝 좁혀 두세요';
+
+  const lar = $('pgzLarynx');
+  if (lar) {
+    lar.textContent = !on ? '후두가 올라가지 않고 설골이 놓인 상태를 유지하세요'
+      : ev.tongue && ev.tongue.backed ? '혀뿌리·설대가 뒤로 당겨져 후두가 올라갑니다 — 혀끝을 아래 치아 뒤에 두고 설골을 놓으세요'
+        : '후두 안정 · 설골이 놓여 있습니다 (혀 상태 ' + (ev.tongue ? ev.tongue.bodyLabel : '—') + ')';
+    lar.classList.toggle('warn', !!(on && ev.tongue && ev.tongue.backed));
+  }
+  const covEl = $('pgzCover');
+  if (covEl) { covEl.textContent = cover; covEl.classList.toggle('warn', !!(on && (zone.code === 1 || zone.code === 1.5 || zone.code === 2) && f1f0 && f1f0 > lim)); }
+
+  let ct;
+  if (!on) ct = '경계에 가까워지면 CT 신전 전환 타이밍을 알려 드립니다';
+  else {
+    const f0 = ev.f0;
+    let nextHz = 0, which = '';
+    if (f0 < v.primo[0]) { nextHz = v.primo[0]; which = '제1'; }
+    else if (f0 < v.sec[0]) { nextHz = v.sec[0]; which = '제2'; }
+    if (nextHz > f0) {
+      const st = 12 * Math.log2(nextHz / f0);
+      ct = which + ' 빠사지오까지 ' + st.toFixed(1) + '반음 — ' + (st < 2
+        ? 'CT 신전을 미리 걸어 두고 숨은 고르게, 모음은 조금 더 둥글게'
+        : '아직 여유 — 지지 유지하며 같은 모음으로 올라가기');
+    } else ct = '고음역 — CT 신전(성대 길이) 유지, 모음 수정으로 음정을 얹으세요';
+    if (s) ct += ' · CT ' + Math.round(s.ct) + '% / TA ' + Math.round(s.ta) + '%';
+  }
+  txt('pgzTech', ct);
+
+  /* 압력 지도 */
+  const lvl = S.live.inDb == null ? -120 : S.live.inDb;
+  const prs = clamp((lvl + 55) / 38, 0, 1);
+  const resist = ev ? clamp(0.55 * ev.add.add + 0.45 * (ev.add.h1h2 == null ? 0.5 : clamp(0.5 - ev.add.h1h2 / 40, 0, 1)), 0, 1) : 0.5;
+  PANEL.prs = on ? prs : null;
+  PANEL.resist = on ? resist : null;
+  txt('prPressure', on ? Math.round(prs * 100) + '%' : '—');
+  txt('prResist', on ? Math.round(resist * 100) + '%' : '—');
+  const pb = $('prBadge');
+  let pkey, plabel, padv;
+  if (!on) {
+    pkey = 'idle'; plabel = '측정 대기';
+    padv = '소리를 내면 압력 밸런스와 호흡 압력 조절법을 알려 드립니다';
+  } else if (prs >= 0.6 && resist < 0.35) {
+    pkey = 'warn'; plabel = '바람 누출(접촉 부족)';
+    padv = '공기 압력에 비해 성대가 덜 닫혀 있습니다 — 공기를 조금 덜 내보내고 성대를 살짝 만나는 느낌으로';
+  } else if (prs > 0.74 && resist > 0.66) {
+    pkey = 'warn'; plabel = '과압 밀어붙이기';
+    padv = '공기를 덜 밀고 광대·입 공간을 열어 저항을 낮추세요 — 하복부는 밀지 말고 확장 유지';
+  } else if (prs < 0.34 && resist < 0.44) {
+    pkey = 'warn'; plabel = '압력 부족(바람 누출)';
+    padv = '공기 압력을 살짝 올리고 성대 접촉을 조금 더 — 숨을 참지 말고 얇게 얹으세요';
+  } else if (prs < 0.34) {
+    pkey = 'soft'; plabel = '압력 부족';
+    padv = '갈비 확장을 유지한 채 “스”로 압력을 일정하게 만들고 [아]를 얹어 보세요';
+  } else if (resist > 0.78) {
+    pkey = 'soft'; plabel = '저항 과다';
+    padv = '성대를 눌러 닫고 있습니다 — [흐—으]로 성문을 가볍게 연 뒤 같은 음으로';
+  } else {
+    pkey = 'good'; plabel = '균형 아포지오';
+    padv = '압력·저항 균형 — 지금 호흡 압력으로 모음만 바꿔 접촉이 유지되는지 확인하세요';
+  }
+  txt('prState', plabel);
+  txt('prBadge', plabel);
+  setTone(pb, pkey);
+  const pa = $('prAdvice');
+  if (pa) { pa.textContent = padv; pa.classList.toggle('warn', pkey === 'warn'); }
+}
+
+/* ---- 5. 립트릴 ---- */
+const TRILL_LABEL = {
+  idle: '측정 대기', good: '안정적 유성 립트릴', unvoiced: '무성 바람 립트릴',
+  broken: '떨림 끊김', press: '고압 잠김', fast: '빠른 떨림', still: '지속음(립트릴 아님)',
+};
+const TRILL_TEXT = {
+  good: ['입술 떨림이 규칙적이고 성대가 함께 울립니다 — 이 상태로 5–10초 유지해 보세요',
+    '같은 떨림을 유지한 채 모음을 [아]로 옮겨 보세요 (SOVT 전환)'],
+  unvoiced: ['입술은 떨리지만 성대 접촉이 적어 바람 소리 위주입니다',
+    '[브르르]에 목소리의 ‘아’를 조금 섞어 유성 립트릴로 만드세요 — 성대 접촉을 살짝 더'],
+  broken: ['떨림이 끊깁니다 — 호흡이 부족하거나 턱·입술에 힘이 들어갔습니다',
+    '숨은 70%만 들이쉬고 볼·턱 힘을 빼 입술만 가볍게 떨어뜨리세요'],
+  press: ['너무 낮고 무거운 떨림 — 공기 압력이 과해 입술이 잠겼습니다',
+    '음량을 줄이고 반음 높은 편한 음에서 가볍게 [브르르]'],
+  fast: ['떨림이 33Hz보다 빠릅니다 — 입술 긴장이 높습니다',
+    '어금니를 살짝 벌리고 입술을 더 느슨하게, 숨은 일정하게'],
+  idle: ['립트릴을 시작하면 유성/무성과 유지 상태를 판정합니다',
+    '입술을 가볍게 떨어 [브르르] · 턱 힘을 빼고 숨은 일정하게'],
+  still: ['입술 떨림이 감지되지 않습니다 — 지금은 지속음입니다',
+    '입술을 가볍게 떨어뜨려 [브르르]로 공기를 밀어 보세요'],
+};
+function panelPaintTrill() {
+  const t = trillAnalyze();
+  const idle = t.state === 'idle';
+  const showHz = !idle && t.state !== 'still' && t.hz != null;
+  txt('trillHz', showHz ? t.hz.toFixed(0) : '—');
+  const norm = $('trillNorm');
+  if (norm) {
+    norm.textContent = idle ? '정상 15–32 Hz' : t.hz == null ? '떨림 불규칙' : t.hz >= 15 && t.hz <= 32 ? '정상 범위 15–32 Hz' : t.hz < 15 ? '느림 (<15 Hz)' : '빠름 (>32 Hz)';
+  }
+  const badge = $('trillBadge');
+  txt('trillBadge', TRILL_LABEL[t.state] || '측정 대기');
+  setTone(badge, t.state === 'good' ? 'good' : t.state === 'unvoiced' || t.state === 'fast' ? 'soft' : t.state === 'broken' || t.state === 'press' ? 'warn' : 'idle');
+  txt('trillReg', idle || t.state === 'still' ? '—' : t.reg + '%');
+  txt('trillSustain', idle || t.state === 'still' ? '—' : t.sustain + '%');
+  txt('trillPitch', idle || t.pitch == null ? '—' : '±' + t.pitch + '¢');
+  txt('trillVoiced', idle ? '—' : t.voiced >= 55 ? '유성 ' + t.voiced + '%' : t.voiced <= 30 ? '무성 ' + t.voiced + '%' : '혼합 ' + t.voiced + '%');
+  txt('trillDepth', idle ? '—' : t.depth + '%');
+  const pack = TRILL_TEXT[t.state] || TRILL_TEXT.idle;
+  txt('trillMsg', pack[0]);
+  const fix = $('trillFix');
+  if (fix) { fix.textContent = pack[1]; fix.classList.toggle('warn', t.state === 'broken' || t.state === 'press' || t.state === 'unvoiced'); }
+  const copy = $('trillCopy');
+  if (copy) {
+    copy.textContent = idle
+      ? (S.live.active ? '립트릴 [브르르]를 하면 떨림 주파수가 여기에 나옵니다' : '실시간 분석을 켜고 입술을 가볍게 떨어 [브르르]')
+      : t.hz == null
+        ? '떨림 주기가 잡히지 않습니다 — 소리를 조금 더 크고 길게'
+        : '입술 떨림 ' + t.hz.toFixed(1) + ' Hz · 규칙성 ' + t.reg + '% · 유성 ' + t.voiced + '%';
+  }
+}
+
+/* ---- 캔버스: 5모음 포먼트 맵 ---- */
+function drawVowelMap() {
+  const cv = $('vmapCanvas');
+  if (!cv || !cv.offsetWidth) return;
+  const { w, h } = fitCanvas(cv);
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(4,13,20,0.92)';
+  g.fillRect(0, 0, w, h);
+  const padL = 30, padR = 12, padT = 20, padB = 22;
+  const f1lo = 200, f1hi = 1050, f2lo = 700, f2hi = 2600;
+  const X = (f1) => padL + (clamp(f1, f1lo, f1hi) - f1lo) / (f1hi - f1lo) * (w - padL - padR);
+  const Y = (f2) => padT + (1 - (clamp(f2, f2lo, f2hi) - f2lo) / (f2hi - f2lo)) * (h - padT - padB);
+  g.strokeStyle = 'rgba(120,220,205,0.12)';
+  g.lineWidth = 1;
+  g.font = '8px JetBrains Mono, ui-monospace, monospace';
+  g.fillStyle = 'rgba(150,220,225,0.45)';
+  for (const f of [400, 600, 800, 1000]) {
+    g.beginPath(); g.moveTo(X(f), padT); g.lineTo(X(f), h - padB); g.stroke();
+    g.fillText(String(f), X(f) - 8, h - padB + 11);
+  }
+  for (const f of [1000, 1400, 1800, 2200]) {
+    g.beginPath(); g.moveTo(padL, Y(f)); g.lineTo(w - padR, Y(f)); g.stroke();
+    g.fillText(String(f), 3, Y(f) + 3);
+  }
+  g.fillStyle = 'rgba(160,230,230,0.6)';
+  g.fillText('F1 →', w - padR - 22, 11);
+  g.fillText('F2 ↑', 2, 11);
+  /* 기준 모음 */
+  for (const key of VOWEL_KEYS) {
+    const v = TGT[key];
+    if (!v) continue;
+    const x = X(v.f[0]), y = Y(v.f[1]);
+    g.beginPath(); g.arc(x, y, 3.2, 0, Math.PI * 2);
+    g.fillStyle = 'rgba(120,225,210,0.55)';
+    g.fill();
+    g.fillStyle = 'rgba(180,240,235,0.8)';
+    g.font = 'bold 9px Pretendard, system-ui, sans-serif';
+    g.fillText('[' + v.sym + ']', x + 5, y - 4);
+  }
+  /* 궤적 */
+  const tr = VMAP.trail;
+  if (tr.length > 1) {
+    g.beginPath();
+    for (let i = 0; i < tr.length; i++) {
+      const x = X(tr[i].f1), y = Y(tr[i].f2);
+      if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.strokeStyle = 'rgba(255,190,120,0.35)';
+    g.lineWidth = 1.4;
+    g.stroke();
+  }
+  /* 현재 */
+  if (VMAP.cur) {
+    const x = X(VMAP.cur.f1), y = Y(VMAP.cur.f2);
+    g.beginPath(); g.arc(x, y, 6.5, 0, Math.PI * 2);
+    g.fillStyle = 'rgba(255,150,90,0.22)';
+    g.fill();
+    g.beginPath(); g.arc(x, y, 3.4, 0, Math.PI * 2);
+    g.fillStyle = '#ffc48a';
+    g.fill();
+  } else {
+    g.fillStyle = 'rgba(160,220,230,0.4)';
+    g.font = '9px Pretendard, system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.fillText('소리를 내면 현재 모음 위치가 표시됩니다', w / 2, h / 2);
+    g.textAlign = 'left';
+  }
+}
+
+/* ---- 캔버스: 성종별 빠사지오 사다리 ---- */
+function drawPgzLadder() {
+  const cv = $('pgzCanvas');
+  if (!cv || !cv.offsetWidth) return;
+  const { w, h } = fitCanvas(cv);
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  const v = voiceType();
+  const lo = v.f0Lo * 0.75, hi = v.f0Hi * 1.08;
+  const P = (f) => clamp(Math.log(clamp(f, lo, hi) / lo) / Math.log(hi / lo), 0, 1) * (w - 8) + 4;
+  const y0 = 14, bh = 13;
+  const zones = [
+    { a: lo, b: v.primo[0], fill: 'rgba(90,150,170,0.28)', text: '저음역' },
+    { a: v.primo[0], b: v.primo[1], fill: 'rgba(45,212,191,0.55)', text: '제1' },
+    { a: v.primo[1], b: v.sec[0], fill: 'rgba(120,150,190,0.26)', text: '' },
+    { a: v.sec[0], b: v.sec[1], fill: 'rgba(251,146,120,0.55)', text: '제2' },
+    { a: v.sec[1], b: hi, fill: 'rgba(170,100,190,0.28)', text: '고음역' },
+  ];
+  for (const z of zones) {
+    const x1 = P(z.a), x2 = P(z.b);
+    g.fillStyle = z.fill;
+    g.fillRect(x1, y0, Math.max(1, x2 - x1), bh);
+    if (z.text) {
+      g.fillStyle = 'rgba(6,18,26,0.85)';
+      g.font = 'bold 8.5px Pretendard, system-ui, sans-serif';
+      const tw = g.measureText(z.text).width;
+      if (x2 - x1 > tw + 4) g.fillText(z.text, x1 + (x2 - x1 - tw) / 2, y0 + bh - 4);
+    }
+  }
+  /* 눈금 */
+  g.font = '8px JetBrains Mono, ui-monospace, monospace';
+  g.fillStyle = 'rgba(180,220,230,0.55)';
+  g.fillText(v.primoLabel, P(v.primo[0]) - 6, y0 + bh + 12);
+  g.fillText(v.secLabel, P(v.sec[0]) - 6, y0 + bh + 12);
+  g.fillStyle = 'rgba(150,200,215,0.4)';
+  g.fillText(Math.round(lo) + 'Hz', 2, h - 2);
+  const hzTxt = Math.round(hi) + 'Hz';
+  g.fillText(hzTxt, w - g.measureText(hzTxt).width - 2, h - 2);
+  /* 현재 음정 */
+  const f0 = PANEL.lastF0;
+  if (f0 > 0) {
+    const x = P(f0);
+    g.beginPath();
+    g.moveTo(x, y0 - 6);
+    g.lineTo(x - 5, y0 - 12);
+    g.lineTo(x + 5, y0 - 12);
+    g.closePath();
+    g.fillStyle = '#ffd089';
+    g.fill();
+    g.fillRect(x - 1, y0, 2, bh);
+  }
+}
+
+/* ---- 캔버스: 압력 2축 지도 ---- */
+function drawPressure() {
+  const cv = $('pressCanvas');
+  if (!cv || !cv.offsetWidth) return;
+  const { w, h } = fitCanvas(cv);
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(4,13,20,0.92)';
+  g.fillRect(0, 0, w, h);
+  const padL = 26, padR = 10, padT = 10, padB = 20;
+  const X = (v) => padL + v * (w - padL - padR);
+  const Y = (v) => h - padB - v * (h - padT - padB);
+  /* 구역 */
+  g.fillStyle = 'rgba(90,170,200,0.14)';
+  g.fillRect(X(0), Y(1), X(0.34) - X(0), Y(0) - Y(1));
+  g.fillStyle = 'rgba(60,200,180,0.16)';
+  g.beginPath();
+  g.moveTo(X(0.30), Y(0.36));
+  g.lineTo(X(0.62), Y(0.94));
+  g.lineTo(X(0.80), Y(0.90));
+  g.lineTo(X(0.50), Y(0.28));
+  g.closePath();
+  g.fill();
+  g.fillStyle = 'rgba(250,120,110,0.16)';
+  g.beginPath();
+  g.moveTo(X(0.66), Y(0.52));
+  g.lineTo(X(1), Y(0.62));
+  g.lineTo(X(1), Y(1));
+  g.lineTo(X(0.72), Y(1));
+  g.closePath();
+  g.fill();
+  /* 축 */
+  g.strokeStyle = 'rgba(140,210,220,0.25)';
+  g.lineWidth = 1;
+  g.beginPath(); g.moveTo(X(0), Y(0)); g.lineTo(X(1), Y(0)); g.stroke();
+  g.beginPath(); g.moveTo(X(0), Y(0)); g.lineTo(X(0), Y(1)); g.stroke();
+  g.font = '8px JetBrains Mono, ui-monospace, monospace';
+  g.fillStyle = 'rgba(160,220,225,0.55)';
+  g.fillText('성문하압 →', w - 66, h - 5);
+  g.fillText('저항 ↑', 3, 10);
+  g.fillStyle = 'rgba(150,220,220,0.45)';
+  g.fillText('압력 부족', X(0.03), Y(0.06));
+  g.fillText('과압', X(0.80), Y(0.96));
+  g.fillText('균형 아포지오', X(0.40), Y(0.62));
+  const prs = PANEL.prs, res = PANEL.resist;
+  if (prs != null && res != null) {
+    const x = X(clamp(prs, 0, 1)), y = Y(clamp(res, 0, 1));
+    g.beginPath(); g.arc(x, y, 8, 0, Math.PI * 2);
+    g.fillStyle = 'rgba(255,220,140,0.18)';
+    g.fill();
+    g.beginPath(); g.arc(x, y, 4, 0, Math.PI * 2);
+    g.fillStyle = '#ffd089';
+    g.fill();
+  } else {
+    g.fillStyle = 'rgba(160,220,230,0.4)';
+    g.font = '9px Pretendard, system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.fillText('소리를 내면 지금 압력 위치가 표시됩니다', padL + (w - padL - padR) / 2, h / 2);
+    g.textAlign = 'left';
+  }
+}
+
+/* ---- 캔버스: 립트릴 포락선 ---- */
+function drawTrillEnvelope() {
+  const cv = $('trillCanvas');
+  if (!cv || !cv.offsetWidth) return;
+  const { w, h } = fitCanvas(cv);
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(4,13,20,0.92)';
+  g.fillRect(0, 0, w, h);
+  const N = Math.round(TRILL_RATE * 1.0);
+  const x = trillSeries(N);
+  const padT = 10, padB = 14;
+  if (!x.length) {
+    g.fillStyle = 'rgba(160,220,230,0.4)';
+    g.font = '9px Pretendard, system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.fillText('마이크를 켜면 1초 RMS 포락선이 그려집니다', w / 2, h / 2);
+    g.textAlign = 'left';
+    return;
+  }
+  let mx = 1e-5;
+  for (const v of x) if (v > mx) mx = v;
+  g.beginPath();
+  for (let i = 0; i < x.length; i++) {
+    const px = (i / Math.max(1, x.length - 1)) * w;
+    const py = h - padB - clamp(x[i] / mx, 0, 1) * (h - padT - padB);
+    if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+  }
+  g.strokeStyle = 'rgba(94,234,212,0.85)';
+  g.lineWidth = 1.3;
+  g.stroke();
+  /* 중앙선 */
+  g.strokeStyle = 'rgba(255,255,255,0.06)';
+  g.beginPath(); g.moveTo(0, h - padB); g.lineTo(w, h - padB); g.stroke();
+  /* 검출 주기 표시 */
+  const t = TRILL;
+  if (t.hz) {
+    const periodPx = (t.hz / TRILL_RATE) * w * (Math.min(N, TRILL.n) / N);
+    g.strokeStyle = 'rgba(255,190,120,0.35)';
+    g.lineWidth = 1;
+    for (let px = w; px > 0; px -= Math.max(4, periodPx)) {
+      g.beginPath(); g.moveTo(px, padT); g.lineTo(px, h - padB); g.stroke();
+    }
+  }
+  g.fillStyle = 'rgba(150,220,225,0.5)';
+  g.font = '8px JetBrains Mono, ui-monospace, monospace';
+  g.fillText('최근 1초 RMS', 4, h - 3);
+  if (t.hz) {
+    const txt2 = t.hz.toFixed(1) + 'Hz';
+    g.fillText(txt2, w - g.measureText(txt2).width - 4, 10);
+  }
 }
 
 async function boot() {
@@ -12475,6 +13318,43 @@ async function boot() {
   window.__VTL = {
     S,
     ready: false,
+    panels: () => ({
+      ids: PANEL_IDS.slice(),
+      core: PANEL_CORE.slice(),
+      on: PANEL_IDS.filter((id) => PANEL.on[id]),
+      count: document.querySelectorAll('.panel:not([hidden])').length,
+      chips: Array.from(document.querySelectorAll('.pchip[data-panel]')).map((c) => ({ id: c.dataset.panel, on: c.getAttribute('aria-pressed') === 'true', text: c.textContent.trim() })),
+      hint: $('pbHint') ? $('pbHint').textContent : '',
+      err: PANEL.err || null,
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    }),
+    setPanel: (id, on) => { panelSet(id, on); return PANEL_IDS.filter((k) => PANEL.on[k]); },
+    trill: () => ({
+      hz: TRILL.hz == null ? null : +TRILL.hz.toFixed(2),
+      reg: TRILL.reg, sustain: TRILL.sustain, depth: TRILL.depth,
+      voiced: TRILL.voiced, pitch: TRILL.pitch, state: TRILL.state,
+      freshMs: TRILL.at ? Math.round(performance.now() - TRILL.at) : null,
+      samples: TRILL.n,
+      meanDb: TRILL.meanDb == null ? null : TRILL.meanDb,
+      segDepth: TRILL.segDepth || null,
+      inDb: S.live.inDb == null ? null : +S.live.inDb.toFixed(1),
+      badge: $('trillBadge') ? $('trillBadge').textContent : '',
+      hzText: $('trillHz') ? $('trillHz').textContent : '',
+      regText: $('trillReg') ? $('trillReg').textContent : '',
+      sustainText: $('trillSustain') ? $('trillSustain').textContent : '',
+      voicedText: $('trillVoiced') ? $('trillVoiced').textContent : '',
+      msg: $('trillMsg') ? $('trillMsg').textContent : '',
+    }),
+    cq: () => ({
+      cq: $('cqBig') ? $('cqBig').textContent : '',
+      band: $('cqBandText') ? $('cqBandText').textContent : '',
+      h1h2: $('cqH1H2') ? $('cqH1H2').textContent : '',
+      tilt: $('cqTilt') ? $('cqTilt').textContent : '',
+      stab: $('cqStab') ? $('cqStab').textContent : '',
+      state: $('cqStateBadge') ? $('cqStateBadge').textContent : '',
+      cause: $('cqCause') ? $('cqCause').textContent : '',
+      fix: $('cqFix') ? $('cqFix').textContent : '',
+    }),
     frameAt,
     seek: (t) => seek(t),
     play,
@@ -12535,6 +13415,7 @@ async function boot() {
       videoW: $('camVideo') ? $('camVideo').videoWidth : 0,
     }),
     supportRx: () => { const ev = evaluateVoice(); return supportRx(ev); },
+    panelText: (id) => { const el = $(id); return el ? el.textContent : null; },
     phraseEnd: () => (S.live.lastPhraseEnd ? JSON.parse(JSON.stringify(S.live.lastPhraseEnd)) : null),
     session: () => ({ events: (S.session && S.session.events ? S.session.events.slice(-40) : []), open: $('sumModal') ? !$('sumModal').hidden : false, body: $('sumBody') ? $('sumBody').textContent : '' }),
     showSummary: () => { maybeSessionSummary(); return $('sumModal') ? !$('sumModal').hidden : false; },

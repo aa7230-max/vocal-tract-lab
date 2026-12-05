@@ -28,9 +28,8 @@
     </div>
 
     <div class="bar-meta" id="barMeta">
-      <span class="ver-badge" id="verWeb" title="지금 열려 있는 웹 버전">웹 v6.0.1</span>
+      <span class="ver-badge" id="verWeb" title="지금 열려 있는 웹 버전">웹 v6.1.0</span>
       <span class="ver-badge apk" id="verApk" title="지금 실행 중인 앱(APK) 버전" hidden>앱 —</span>
-      <button class="upd-btn focus-btn" id="btnFocus" type="button" aria-pressed="true" aria-label="연습 집중 모드와 전체 스튜디오 전환" title="지금은 집중 모드예요 — 전체 스튜디오로 전환"><span class="fb-ic" id="focusIcon" aria-hidden="true">🎯</span> <span>집중 모드</span></button>
       <button class="upd-btn" id="btnUpdate" type="button" aria-label="업데이트 확인">🔄 <span>업데이트 확인</span></button>
       <button class="upd-btn hud-btn" id="btnHud55" type="button" aria-pressed="false" aria-label="스테이지 HUD 켜기">🎤 <span>스테이지 HUD</span></button>
       <span class="upd-toast" id="updToast" role="status" aria-live="polite"></span>
@@ -95,9 +94,253 @@
       </div>
       <p class="la-advice" id="laAdvice" hidden></p>
     </div>
+
+    <!-- ============ v6.1 칸 선택 ============ -->
+    <div class="panelbar" id="panelBar" role="group" aria-label="칸 선택">
+      <div class="pb-top">
+        <span class="pb-label">칸 선택</span>
+        <div class="pb-quick">
+          <button class="pb-quickbtn" id="pbCore" type="button" title="핵심 5칸만 켜기">핵심</button>
+          <button class="pb-quickbtn" id="pbAll" type="button" title="6칸 모두 펼치기">모두 펼치기</button>
+        </div>
+      </div>
+      <div class="pb-chips" id="pbChips">
+        <button class="pchip is-on" type="button" data-panel="glottis" aria-pressed="true">🫁 성대·접촉률</button>
+        <button class="pchip is-on" type="button" data-panel="core" aria-pressed="true">🏋️ 코어·신장·긴장</button>
+        <button class="pchip is-on" type="button" data-panel="mouth" aria-pressed="true">👅 입안·혀·모음</button>
+        <button class="pchip is-on" type="button" data-panel="passaggio" aria-pressed="true">⚡ 빠사지오·압력</button>
+        <button class="pchip is-on" type="button" data-panel="trill" aria-pressed="true">〰️ 립트릴</button>
+        <button class="pchip" type="button" data-panel="tools" aria-pressed="false">📷 카메라·도구</button>
+      </div>
+      <p class="pb-hint" id="pbHint">핵심 5칸이 모두 켜져 있어요 · 칩을 눌러 끄고 켜면 됩니다 · 선택은 이 기기에 기억됩니다</p>
+    </div>
   </header>
 
   <main class="main">
+
+    <!-- ============ v6.1 지금 이 순간 (항상 보임) ============ -->
+    <div class="pulse" id="pulseSlot"></div>
+
+    <!-- ============ v6.1 칸 작업실 ============ -->
+    <section class="panel-deck" id="panelDeck" aria-label="칸 작업실">
+
+      <!-- ---------- 1. 성대·접촉률 ---------- -->
+      <section class="panel" data-panel="glottis" aria-labelledby="pnGlottisTitle">
+        <header class="panel-head">
+          <div>
+            <h2 id="pnGlottisTitle">🫁 성대·접촉률</h2>
+            <p>성대 고무줄 뷰 + 접촉률 심층(CQ·H1−H2·기울기·안정도)</p>
+          </div>
+          <span class="badge ghost est" title="단일 마이크 스펙트럼에서 계산한 음향 추정치입니다">음향 추정</span>
+        </header>
+        <div class="panel-body" data-slot="glottis">
+          <section class="card" id="cqDeepCard" aria-label="성대 접촉률 심층 분석">
+            <header class="card-head">
+              <div>
+                <h2>성대 접촉률 심층</h2>
+                <p>적정 밴드 대비 위치 · H1−H2 · 스펙트럼 기울기 · 접촉 안정도</p>
+              </div>
+              <div class="badge-col">
+                <span class="badge tone-idle" id="cqStateBadge">측정 대기</span>
+              </div>
+            </header>
+            <div class="cq-big">
+              <b id="cqBig">—</b><span class="cq-unit">%</span>
+              <em id="cqBandText">적정 45–65% (오페라·성악)</em>
+            </div>
+            <div class="band-gauge" aria-hidden="true">
+              <i class="bg-zone" id="cqZone" style="left:45%;width:20%"></i>
+              <i class="bg-needle" id="cqNeedle" style="left:50%"></i>
+            </div>
+            <div class="band-legend"><span>기식 0</span><span id="cqZoneLabel">적정 구간</span><span>압착 100</span></div>
+            <div class="stat-grid">
+              <div><span>H1−H2</span><b id="cqH1H2">—</b></div>
+              <div><span>스펙트럼 기울기</span><b id="cqTilt">—</b></div>
+              <div><span>접촉 안정도</span><b id="cqStab">—</b></div>
+            </div>
+            <div class="prx-block">
+              <div class="prx-row"><span class="prx-tag">원인</span><p id="cqCause">소리를 내면 지금 접촉 상태의 원인을 짚어 드립니다</p></div>
+              <div class="prx-row"><span class="prx-tag fix">즉시 교정</span><p id="cqFix">접촉률 42–62% 밖이면 바로 할 한 가지를 표시합니다</p></div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ---------- 2. 코어·신장·긴장 ---------- -->
+      <section class="panel" data-panel="core" aria-labelledby="pnCoreTitle">
+        <header class="panel-head">
+          <div>
+            <h2 id="pnCoreTitle">🏋️ 코어·신장·긴장도</h2>
+            <p>아포지오 지지 안정도 · 전신 정렬 체크 · 목·턱 텐션</p>
+          </div>
+          <span class="badge ghost est" title="음향 지지 안정도는 마이크 실측, 코어·정렬은 시각 가이드입니다">실측 + 가이드</span>
+        </header>
+        <div class="panel-body" data-slot="core">
+          <section class="card" id="coreDeepCard" aria-label="코어·아포지오 안정도">
+            <header class="card-head">
+              <div>
+                <h2>코어 · 아포지오 안정도</h2>
+                <p>횡격막 이완 유지 · 늑골 확장 · 발끝→정수리 정렬</p>
+              </div>
+              <div class="badge-col"><span class="badge tone-idle" id="cpBadge">발성 대기</span></div>
+            </header>
+            <div class="stat-grid">
+              <div><span>아포지오 지지</span><b id="cpSup">—</b></div>
+              <div><span>음량 변동</span><b id="cpCv">—</b></div>
+              <div><span>음정 흔들림</span><b id="cpRough">—</b></div>
+            </div>
+            <div class="mg-track"><i id="cpSupBar" class="mg-fill" style="width:0%"></i></div>
+            <div class="cp-chain" id="cpChain" aria-label="전신 정렬 체크">
+              <span data-k="toe">발끝</span>
+              <span data-k="ankle">발목</span>
+              <span data-k="knee">무릎</span>
+              <span data-k="pelvis">골반·둔근</span>
+              <span data-k="rib">갈비·횡격막</span>
+              <span data-k="crown">정수리</span>
+            </div>
+            <p class="fine" id="cpAlignMsg">몸의 정렬은 시각 가이드 — 무릎은 잠그지 않고, 갈비 확장을 이완으로 유지합니다</p>
+            <div class="stat-grid post">
+              <div><span>고개·턱</span><b id="cpPitch">—</b></div>
+              <div><span>좌우 기울기</span><b id="cpRoll">—</b></div>
+              <div><span>광대 리프트</span><b id="cpCheek">—</b></div>
+            </div>
+            <p class="fine" id="cpCamMsg">카메라를 켜면 목·어깨·턱 기울기를 함께 스캔합니다 (영상은 기기 안에서만)</p>
+            <p class="cp-advice" id="cpAdvice">실시간 분석을 켜고 소리를 내면 지지·정렬·텐션을 합친 조언이 나옵니다</p>
+          </section>
+        </div>
+      </section>
+
+      <!-- ---------- 3. 입안·혀·모음 ---------- -->
+      <section class="panel" data-panel="mouth" aria-labelledby="pnMouthTitle">
+        <header class="panel-head">
+          <div>
+            <h2 id="pnMouthTitle">👅 입안·혀·모음</h2>
+            <p>3점 혀·성도 단면 · 5모음 F1/F2 맵 · 경구개/연구개/인두</p>
+          </div>
+          <span class="badge ghost est" title="포먼트에서 추정한 혀·공명 위치입니다">음향 추정</span>
+        </header>
+        <div class="panel-body" data-slot="mouth">
+          <section class="card" id="vowelMapCard" aria-label="5모음 포먼트 맵">
+            <header class="card-head">
+              <div>
+                <h2>모음 포먼트 맵 · 공명 비율</h2>
+                <p>[이·에·아·오·우] 기준점 위에 지금 소리</p>
+              </div>
+              <span class="badge ghost" id="vmNowBadge">[ɑ] 대기</span>
+            </header>
+            <div class="screen vmap-screen"><canvas id="vmapCanvas" aria-label="5모음 F1-F2 지도와 현재 모음 위치"></canvas></div>
+            <div class="readout-row three">
+              <div class="ro"><span>경구개(앞)</span><b id="vmPalatal">—</b></div>
+              <div class="ro"><span>연구개(뒤)</span><b id="vmVelar">—</b></div>
+              <div class="ro"><span>인두</span><b id="vmPharynx">—</b></div>
+            </div>
+            <p class="fine" id="vmAdvice">소리를 내면 모음·혀 위치에 맞는 교정 조언을 표시합니다</p>
+          </section>
+        </div>
+      </section>
+
+      <!-- ---------- 4. 빠사지오·압력 ---------- -->
+      <section class="panel" data-panel="passaggio" aria-labelledby="pnPassaggioTitle">
+        <header class="panel-head">
+          <div>
+            <h2 id="pnPassaggioTitle">⚡ 빠사지오·압력</h2>
+            <p>성종별 1·2차 구간 위 현재 음정 · 압력 밸런스</p>
+          </div>
+          <span class="badge ghost est" title="음향 추정 · 성종별 구간은 연습 가이드입니다">음향 추정</span>
+        </header>
+        <div class="panel-body" data-slot="passaggio">
+          <section class="card" id="pgTechCard" aria-label="빠사지오 테크닉">
+            <header class="card-head">
+              <div>
+                <h2>빠사지오 테크닉</h2>
+                <p>지금 음정 위치 · 커버링 · 후두 안정 · CT 전환</p>
+              </div>
+              <span class="badge" id="pgzBadge">성종 —</span>
+            </header>
+            <div class="pgz-wrap"><canvas id="pgzCanvas" aria-label="성종별 빠사지오 구간 위 현재 음정"></canvas></div>
+            <div class="readout-row three">
+              <div class="ro"><span>지금 위치</span><b id="pgzNow">—</b></div>
+              <div class="ro"><span>F1/f0 제어</span><b id="pgzF1f0">—</b></div>
+              <div class="ro"><span>CT 신전</span><b id="pgzCt">—</b></div>
+            </div>
+            <div class="prx-block">
+              <div class="prx-row"><span class="prx-tag">커버링</span><p id="pgzCover">1차·2차 구간에서 모음을 둥글게 좁히는 정도를 봅니다</p></div>
+              <div class="prx-row"><span class="prx-tag">후두 안정</span><p id="pgzLarynx">후두가 올라가지 않고 설골이 놓인 상태를 유지하세요</p></div>
+              <div class="prx-row"><span class="prx-tag">CT 전환</span><p id="pgzTech">경계에 가까워지면 CT 신전 전환 타이밍을 알려 드립니다</p></div>
+            </div>
+          </section>
+          <section class="card" id="pressureCard" aria-label="압력 테크닉 지도">
+            <header class="card-head">
+              <div>
+                <h2>압력 테크닉 지도</h2>
+                <p>성문하압 × 성문저항 — 바람 누출 ↔ 균형 ↔ 과압</p>
+              </div>
+              <span class="badge tone-idle" id="prBadge">측정 대기</span>
+            </header>
+            <div class="screen press-screen"><canvas id="pressCanvas" aria-label="성문하압과 성문저항 2축 밸런스"></canvas></div>
+            <div class="readout-row three">
+              <div class="ro"><span>성문하압</span><b id="prPressure">—</b></div>
+              <div class="ro"><span>성문저항</span><b id="prResist">—</b></div>
+              <div class="ro"><span>판정</span><b id="prState">—</b></div>
+            </div>
+            <p class="cp-advice" id="prAdvice">소리를 내면 압력 밸런스와 호흡 압력 조절법을 알려 드립니다</p>
+          </section>
+        </div>
+      </section>
+
+      <!-- ---------- 5. 립트릴 ---------- -->
+      <section class="panel" data-panel="trill" aria-labelledby="pnTrillTitle">
+        <header class="panel-head">
+          <div>
+            <h2 id="pnTrillTitle">〰️ 립트릴</h2>
+            <p>입술 떨림 주파수 · 규칙성 · 유성/무성 · 피치 안정도</p>
+          </div>
+          <span class="badge ghost" title="마이크 시간영역 RMS 포락선에서 직접 계산합니다">마이크 실측</span>
+        </header>
+        <div class="panel-body" data-slot="trill">
+          <section class="card" id="trillCard" aria-label="립트릴 정밀 분석">
+            <header class="card-head">
+              <div>
+                <h2>입술 떨림 정밀 분석</h2>
+                <p>약 240 Hz RMS 포락선 1초 · 10–45 Hz 자기상관</p>
+              </div>
+              <span class="badge tone-idle" id="trillBadge">측정 대기</span>
+            </header>
+            <div class="trill-top">
+              <div class="trill-big"><b id="trillHz">—</b><span>Hz</span><em id="trillNorm">정상 15–32 Hz</em></div>
+              <div class="trill-copy" id="trillCopy">립트릴 [브르르]를 하면 떨림 주파수가 여기에 나옵니다</div>
+            </div>
+            <div class="screen trill-screen"><canvas id="trillCanvas" aria-label="1초 RMS 포락선과 검출된 떨림 주기"></canvas></div>
+            <div class="stat-grid">
+              <div><span>떨림 규칙성</span><b id="trillReg">—</b></div>
+              <div><span>유지율</span><b id="trillSustain">—</b></div>
+              <div><span>피치 안정도</span><b id="trillPitch">—</b></div>
+            </div>
+            <div class="readout-row two">
+              <div class="ro"><span>성대 접촉</span><b id="trillVoiced">—</b></div>
+              <div class="ro"><span>변조 깊이</span><b id="trillDepth">—</b></div>
+            </div>
+            <div class="prx-block">
+              <div class="prx-row"><span class="prx-tag">상태</span><p id="trillMsg">립트릴을 시작하면 유성/무성과 유지 상태를 판정합니다</p></div>
+              <div class="prx-row"><span class="prx-tag fix">교정</span><p id="trillFix">입술을 가볍게 떨어 [브르르] · 턱 힘을 빼고 숨은 일정하게</p></div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ---------- 6. 카메라·도구 ---------- -->
+      <section class="panel" data-panel="tools" aria-labelledby="pnToolsTitle" hidden>
+        <header class="panel-head">
+          <div>
+            <h2 id="pnToolsTitle">📷 카메라·도구</h2>
+            <p>얼굴 라이브 · 녹화 복기 · 피아노 · 코치 · 파형</p>
+          </div>
+          <span class="badge ghost">선택 칸</span>
+        </header>
+        <div class="panel-body" data-slot="tools"></div>
+      </section>
+
+    </section>
 
     <!-- ============ live studio: face + numbers + anatomy ============ -->
     <section class="studio" id="studio" aria-label="라이브 스튜디오">
