@@ -3,11 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#0b1218">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#eef4f8">
 <title>성대·발성 랩</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230e9384'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle'%3E%F0%9F%8E%A4%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="styles.css">
+<script>
+/* v6.3.2 — 기본은 언제나 환한 라이트. 폰이 다크 모드여도 자동으로 검게 바뀌지 않는다.
+   직접 🌙 다크를 고른 경우에만 html.theme-dark (vtl.theme.v1). */
+(function () {
+  var dark = false;
+  try { dark = localStorage.getItem('vtl.theme.v1') === 'dark'; } catch (e) { /* 사생활 보호 모드 등 */ }
+  var el = document.documentElement;
+  el.classList.toggle('theme-dark', dark);
+  el.setAttribute('data-theme', dark ? 'dark' : 'light');
+})();
+</script>
 </head>
 <body>
 <!-- v6.2 — 좋은 포지션 진입 시 화면 최상단 고정 바(푸른 점등) -->
@@ -35,10 +46,11 @@
     </div>
 
     <div class="bar-meta" id="barMeta">
-      <span class="ver-badge" id="verWeb" title="지금 열려 있는 웹 버전">웹 v6.3.1</span>
+      <span class="ver-badge" id="verWeb" title="지금 열려 있는 웹 버전">웹 v6.3.2</span>
       <span class="ver-badge apk" id="verApk" title="지금 실행 중인 앱(APK) 버전" hidden>앱 —</span>
       <button class="upd-btn" id="btnUpdate" type="button" aria-label="업데이트 확인">🔄 <span>업데이트 확인</span></button>
       <button class="upd-btn hud-btn" id="btnHud55" type="button" aria-pressed="false" aria-label="스테이지 HUD 켜기">🎤 <span>스테이지 HUD</span></button>
+      <button class="theme-btn" id="btnTheme" type="button" aria-pressed="false" aria-label="화면 밝기 바꾸기: 지금 라이트"><span class="t-ico" aria-hidden="true">☀️</span><span id="btnThemeLabel">라이트</span></button>
       <span class="upd-toast" id="updToast" role="status" aria-live="polite"></span>
     </div>
 
@@ -1812,6 +1824,7 @@
   <details class="guide">
     <summary>이 화면 읽는 법</summary>
     <div class="guide-body">
+      <p><b>환한 화면이 기본(v6.3.2)</b> — 폰이 다크 모드여도 앱은 언제나 밝은 화면으로 열립니다. 밝은 화면이 눈부실 때만 위쪽 아주 작은 <b>☀️ 라이트 / 🌙 다크</b> 버튼을 눌러 어두운 화면으로 바꿀 수 있고, 그 선택은 이 기기에 기억됩니다(vtl.theme.v1).</p>
       <p><b>화면 전환(v6.3.1)</b>은 화면 맨 위 바입니다. <b>성대·접촉 / 코어·정렬 / 입안·혀 / 빠사지오 / 립트릴 / 카메라 / 코치</b> 일곱 탭 중 하나를 누르면 <b>그 화면만</b> 열리고, 누른 화면의 맨 위로 바로 이동해 아래로 길게 내리지 않아도 됩니다. 지금 켜진 탭은 초록으로 표시되고, 선택은 이 기기에 기억됩니다. <b>모두 펼치기</b>를 누르면 일곱 칸이 세로로 한꺼번에 펼쳐지고(그때는 탭을 눌러 그 칸으로 이동), <b>한 칸씩</b>으로 다시 탭 전환으로 돌아옵니다. 칸을 감춰도 기능이 없어지는 게 아니라 화면에서만 잠시 감춥니다.</p>
       <p><b>오선지 접기</b>: 실시간 오선지 오른쪽의 <b>▾ 접기</b>를 누르면 오선지 몸통을 접어 지금 음 한 줄만 남깁니다. 화면 전환으로 작업 칸을 볼 때 세로 공간을 아끼고 싶으면 접어 두세요. 접힘 상태도 이 기기에 기억됩니다.</p>
       <p><b>성대 접촉률 심층</b>은 지금 장르(오페라 45–65%, 뮤지컬 벨팅 40–62% 등)의 적정 밴드 위에 CQ를 얹어 보여 주고, H1−H2·스펙트럼 기울기·최근 2초 접촉 변동성(안정도)을 함께 냅니다. <b>성문 틈·기식 / 적정 접촉 / 고접촉·벨팅 / 과압 압착</b>으로 나눠 원인과 즉시 교정을 적습니다. 모두 단일 마이크 음향 추정입니다.</p>

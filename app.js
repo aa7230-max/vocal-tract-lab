@@ -2929,8 +2929,40 @@ function drawTimeline() {
 /* ============================================================
    View 4 — vowel space (F1 × F2) and range map
    ============================================================ */
+/* v6.3.2 — 기본은 언제나 환한 라이트. 폰(OS)이 다크 모드여도 자동으로 검게 바뀌지 않고,
+   위쪽 ☀️ 라이트 / 🌙 다크 버튼을 직접 누를 때만 html.theme-dark(vtl.theme.v1). */
+const THEME_KEY = 'vtl.theme.v1';
+function isDarkTheme() {
+  const el = document.documentElement;
+  return !!(el && el.classList.contains('theme-dark'));
+}
+function themePaint() {
+  const dark = isDarkTheme();
+  const btn = $('btnTheme');
+  if (btn) {
+    const ico = btn.querySelector('.t-ico');
+    if (ico) ico.textContent = dark ? '🌙' : '☀️';
+    const lab = $('btnThemeLabel');
+    if (lab) lab.textContent = dark ? '다크' : '라이트';
+    btn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+    btn.setAttribute('aria-label', '화면 밝기 바꾸기: 지금 ' + (dark ? '다크' : '라이트'));
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', dark ? '#0b1218' : '#eef4f8');
+}
+function themeSet(dark, save) {
+  const el = document.documentElement;
+  el.classList.toggle('theme-dark', !!dark);
+  el.setAttribute('data-theme', dark ? 'dark' : 'light');
+  if (save !== false) { try { localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light'); } catch (e) { /* ignore */ } }
+  themePaint();
+  for (const fn of ['drawRange', 'staffDraw', 'drawVowelChart', 'drawSpectrum']) {
+    try { if (typeof window[fn] === 'function') window[fn](); } catch (e) { /* ignore */ }
+  }
+}
+
 function themeInk() {
-  const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const dark = isDarkTheme();
   return dark
     ? { grid: 'rgba(255,255,255,0.07)', axis: 'rgba(255,255,255,0.42)', text: 'rgba(210,235,245,0.62)', bg: 'rgba(4,14,20,0.0)' }
     : { grid: 'rgba(12,26,36,0.07)', axis: 'rgba(12,26,36,0.38)', text: 'rgba(40,70,86,0.62)', bg: 'rgba(0,0,0,0)' };
@@ -9472,7 +9504,7 @@ function updateStudio(ev) {
 }
 
 /* ---------- 5. 버전 · 업데이트 ---------- */
-const VER = { web: '6.3.1', apk: '', latest: null, busy: false };
+const VER = { web: '6.3.2', apk: '', latest: null, busy: false };
 
 function verParts(v) {
   return String(v || '0').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
@@ -13529,7 +13561,7 @@ function staffDraw() {
   const g = cv.getContext('2d');
   const W = sz.w, H = sz.h;
   g.clearRect(0, 0, W, H);
-  const dark = document.documentElement.getAttribute('data-theme') === 'dark' || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  const dark = isDarkTheme();
   const lineCol = dark ? 'rgba(160,190,210,.55)' : 'rgba(60,86,104,.55)';
   const inkCol = dark ? 'rgba(233,241,248,.96)' : 'rgba(12,26,36,.94)';
   const dimCol = dark ? 'rgba(150,175,195,.7)' : 'rgba(95,120,138,.85)';
@@ -14385,6 +14417,8 @@ function st55Boot() {
   on('lyric55Save', lyric55Save);
 
   on('btnHud55', () => hud55Toggle());
+  on('btnTheme', () => themeSet(!isDarkTheme(), true));
+  themePaint();
   on('stageHud55Close', () => hud55Toggle(false));
   document.addEventListener('keydown', (e) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -14569,7 +14603,7 @@ function panelLoad() {
 }
 
 function panelSave() {
-  try { localStorage.setItem(TABS_KEY, JSON.stringify({ tab: PANEL.tab, all: !!PANEL.all, v: '6.3.1' })); } catch (e) { /* ignore */ }
+  try { localStorage.setItem(TABS_KEY, JSON.stringify({ tab: PANEL.tab, all: !!PANEL.all, v: '6.3.2' })); } catch (e) { /* ignore */ }
 }
 
 function panelCount() { return PANEL.all ? PANEL_IDS.length : 1; }
@@ -15824,6 +15858,8 @@ async function boot() {
   window.__VTL = {
     S,
     ready: false,
+    theme: () => ({ dark: isDarkTheme(), cls: document.documentElement.className, saved: (() => { try { return localStorage.getItem(THEME_KEY); } catch (e) { return null; } })(), metaColor: (document.querySelector('meta[name="color-scheme"]') || {}).content || null, metaTheme: (document.querySelector('meta[name="theme-color"]') || {}).content || null, bodyBg: getComputedStyle(document.body).backgroundColor }),
+    setTheme: (dark) => { themeSet(!!dark, true); return isDarkTheme(); },
     panels: () => ({
       ids: PANEL_IDS.slice(),
       core: PANEL_CORE.slice(),

@@ -1,7 +1,7 @@
 {
-  "webVersion": "6.3.1",
+  "webVersion": "6.3.2",
   "apkVersion": "1.1.1",
   "apkUrl": "https://github.com/aa7230-max/vocal-tract-lab/releases/latest/download/vocal-tract-lab.apk",
-  "notes": "v6.3.1 — 화면 전환(탭): 성대·접촉/코어·정렬/입안·혀/빠사지오/립트릴/카메라/코치 일곱 탭을 누르면 그 화면만 열리고 그 화면 맨 위로 바로 이동(모두 펼치기는 일곱 칸 세로 펼침, 한 칸씩으로 복귀). 코치 화면 분리. 코치 액션 버튼을 '🎯 최근 5초 코칭 / 💬 코치 대화 / 📋 수치 복사'로 줄여 390px에서도 한 줄 유지(word-break keep-all). 오선지 접기 버튼 추가.",
+  "notes": "v6.3.2 — 환한 라이트 테마 고정: 폰이 다크 모드여도 앱은 언제나 밝은 화면으로 열립니다(OS prefers-color-scheme 무시, 9개 다크 블록을 html.theme-dark로 이동). 필요할 때만 위쪽 아주 작은 ☀️ 라이트 / 🌙 다크 버튼으로 바꾸고 그 선택은 이 기기에 기억(vtl.theme.v1). 기본값은 무조건 라이트.",
   "updated": "2026-12-05"
 }
