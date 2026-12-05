@@ -1640,12 +1640,14 @@ body {
   right: 8px;
   bottom: 8px;
   display: flex;
-  gap: 5px;
+  gap: 4px;
   flex-wrap: nowrap;
   z-index: 3;
 }
 .cam-chips .cc {
   flex: 1 1 0;
+  font-size: 8.5px;
+  padding: 3px 5px;
   min-width: 0;
   padding: 4px 7px;
   border-radius: 8px;
@@ -3293,3 +3295,329 @@ body.is-scrolled .embed-note { display: none; }
   body.is-scrolled .panelbar { margin-top: 4px; padding-top: 5px; }
   body.is-scrolled .hero-row { margin-top: 0; }
 }
+
+/* ============================================================
+   v6.2 — 실시간 오선지 · 좋은 포지션 푸른점 · 손 제스처 · 자체 학습 · SLS 믹스
+   ============================================================ */
+
+/* 좋은 포지션 — 화면 최상단 고정 바 (이상적 구조에 들어가면 점등) */
+.pos-top {
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 5px 12px calc(5px + env(safe-area-inset-top));
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: #f2fbff;
+  background: linear-gradient(90deg, rgba(37, 99, 235, .96), rgba(56, 189, 248, .96));
+  box-shadow: 0 8px 22px -12px rgba(56, 189, 248, .95);
+  animation: posGlow 2.4s ease-in-out infinite;
+}
+.pos-top[hidden] { display: none; }
+.pos-top i {
+  width: 8px; height: 8px; border-radius: 50%; flex: none;
+  background: #ffffff;
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, .26);
+}
+.pos-top span { font-weight: 700; opacity: .92; font-variant-numeric: tabular-nums; }
+@keyframes posGlow { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.16); } }
+
+/* 카메라 뷰 상단 중앙 푸른점 */
+.pos-dot {
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  pointer-events: none;
+}
+.pos-dot[hidden] { display: none; }
+.pos-dot i {
+  width: 11px; height: 11px; border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #d6f3ff, #38bdf8 58%, #2563eb);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, .26), 0 0 16px 6px rgba(56, 189, 248, .5);
+  animation: posDotPulse 1.5s ease-in-out infinite;
+}
+.pos-dot span {
+  font-size: 8.5px;
+  font-weight: 800;
+  color: #dbf3ff;
+  background: rgba(4, 13, 20, .66);
+  border: 1px solid rgba(56, 189, 248, .38);
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+@keyframes posDotPulse {
+  0%, 100% { transform: scale(1); opacity: .94; }
+  50% { transform: scale(1.18); opacity: 1; }
+}
+
+/* 카메라 칩 — 포지션 푸른색 */
+.cam-chips .cc.best { border-color: rgba(56, 189, 248, .55); background: rgba(8, 30, 48, .8); }
+.cam-chips .cc.best b { color: #7dd3fc; }
+
+/* 오버레이 투명도 */
+.cam-op {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 9.5px;
+  color: var(--ink-3);
+}
+.cam-op input { flex: 1 1 auto; min-width: 60px; accent-color: var(--accent); }
+.cam-op b { font-size: 10px; min-width: 36px; text-align: right; color: var(--ink-2); }
+
+/* 손 제스처 · 자체 학습 */
+.sl55 { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 4px; }
+.sl55 .tool-chip { min-height: 34px; font-size: 10px; padding: 6px 10px; }
+.sl-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--ink-3);
+  background: var(--panel-2);
+  border: 1px dashed var(--line);
+}
+.sl-badge.is-on {
+  color: var(--accent-2);
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+}
+.cp-read b.best { color: #0ea5e9; }
+
+/* ---------- 실시간 오선지 ---------- */
+.staff-card {
+  padding: 8px 10px 9px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--accent) 6%, var(--panel)) 0%, var(--panel) 58%);
+  box-shadow: var(--shadow);
+}
+.staff-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.staff-head .eyebrow { margin-right: auto; }
+.staff-chip {
+  appearance: none;
+  min-height: 26px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.staff-chip.is-on {
+  color: var(--on-accent);
+  border-color: transparent;
+  background: linear-gradient(160deg, var(--accent), var(--accent-2));
+}
+.staff-chip.tiny { min-height: 24px; font-size: 9px; padding: 3px 8px; }
+.staff-mini {
+  width: 22px; height: 22px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+}
+.staff-tgt { display: inline-flex; align-items: center; gap: 4px; }
+.staff-tgt b { font-size: 10px; font-variant-numeric: tabular-nums; }
+.staff-tgt[hidden] { display: none; }
+.staff-auto[hidden] { display: none; }
+.staff-lamp {
+  margin-left: auto;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #0369a1;
+  background: rgba(56, 189, 248, .16);
+  border: 1px solid rgba(56, 189, 248, .45);
+}
+.staff-lamp[hidden] { display: none; }
+.staff-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px;
+  gap: 8px;
+  align-items: stretch;
+  margin-top: 4px;
+}
+#staffCanvas { display: block; width: 100%; height: 74px; }
+.staff-side { display: flex; flex-direction: column; gap: 3px; justify-content: center; min-width: 0; }
+.ss-item { display: flex; flex-direction: column; min-width: 0; }
+.ss-item span { font-size: 8.5px; color: var(--ink-3); }
+.ss-item b { font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.ss-item b.warn { color: var(--rose); }
+.ss-item b.best { color: #0ea5e9; }
+.ss-item b.good { color: var(--accent-2); }
+.ss-memo b { font-size: 9.5px; font-weight: 700; color: var(--ink-2); white-space: normal; line-height: 1.25; }
+.staff-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 3px 0 0;
+  font-size: 10px;
+  color: var(--ink-2);
+}
+.staff-line .mono { font-size: 10.5px; font-weight: 700; }
+.staff-line .good { color: #0ea5e9; }
+.staff-line .soft { color: #0d9488; }
+.staff-line .warn { color: var(--amber); }
+.staff-end { font-weight: 800; color: var(--rose); }
+.staff-end[hidden] { display: none; }
+.staff-saved { font-weight: 700; color: var(--accent-2); }
+.staff-saved[hidden] { display: none; }
+.staff-memo-row { margin-top: 5px; }
+.staff-memo-row input {
+  width: 100%;
+  min-height: 30px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 10px;
+}
+@media (min-width: 720px) {
+  #staffCanvas { height: 84px; }
+  .staff-body { grid-template-columns: minmax(0, 1fr) 96px; }
+}
+
+/* ---------- SLS 믹스 카드 ---------- */
+.sls-bar {
+  position: relative;
+  height: 8px;
+  margin: 2px 0 8px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.sls-bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, #34d399, #38bdf8);
+  transition: width .18s;
+}
+.sls-bar i.warn { background: linear-gradient(90deg, #fbbf24, #fb7185); }
+.sls-bar i.best { background: linear-gradient(90deg, #38bdf8, #2563eb); }
+.sls-cross {
+  position: absolute;
+  top: 0; bottom: 0;
+  left: 62.5%;
+  width: 1px;
+  background: color-mix(in srgb, var(--ink-3) 70%, transparent);
+}
+.sls-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.sls-chips .tool-chip { min-height: 34px; font-size: 10px; padding: 6px 10px; }
+
+/* 성공 메모 — 오선지 아래 한 줄(전체 폭) */
+.staff-memo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  margin: 4px 0 0;
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: var(--ink-2);
+}
+.staff-memo[hidden] { display: none; }
+.staff-memo span { font-weight: 700; color: var(--ink-3); font-size: 9px; }
+.staff-memo b { font-weight: 700; color: var(--ink); }
+
+/* ============================================================
+   v6.2 — 소리 내는 중 읽기 쉬운 핵심 행동 한 줄
+   ============================================================ */
+.la-action {
+  margin: 5px 0 2px;
+  font-size: 15px;
+  line-height: 1.3;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  word-break: keep-all;
+}
+.la-action[hidden] { display: none; }
+.la-action.la-in { animation: laActionIn .28s ease-out; }
+@keyframes laActionIn { from { opacity: .2; transform: translateY(-2px); } to { opacity: 1; transform: none; } }
+.live-alert[data-level="hot"] .la-action { color: var(--rose); }
+.live-alert[data-level="good"] .la-action { color: #0ea5e9; }
+.live-alert[data-level="caution"] .la-action { color: var(--amber); }
+@media (max-width: 400px) {
+  .la-action { font-size: 14px; }
+}
+
+/* ============================================================
+   v6.2 — 분석 중지 후 보컬 코치 피드백
+   ============================================================ */
+.coach-card { width: min(440px, 100%); }
+.coach-rep-meta { margin: 3px 0 0; font-size: 10.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.coach-rep-good {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  font-weight: 700;
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line));
+  background: color-mix(in srgb, var(--accent) 9%, var(--panel));
+}
+.coach-rep-fix { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 7px; }
+.coach-rep-fix li {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--amber) 34%, var(--line));
+  background: color-mix(in srgb, var(--amber) 8%, var(--panel));
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+.coach-rep-fix b { display: block; font-size: 12.5px; color: var(--ink); margin-bottom: 2px; }
+.coach-rep-drill {
+  margin-top: 10px;
+  padding: 11px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+}
+.coach-rep-tag { font-size: 9px; font-weight: 800; letter-spacing: .06em; color: var(--accent-2); text-transform: uppercase; }
+.coach-rep-drill b { display: block; margin-top: 3px; font-size: 13px; }
+.coach-rep-drill p { margin: 3px 0 0; font-size: 11.5px; line-height: 1.45; color: var(--ink-2); }
+.coach-rep-actions { display: flex; gap: 8px; margin-top: 9px; flex-wrap: wrap; }
+.coach-rep-actions .btn { min-height: 38px; }
+.coach-rep-h {
+  margin: 10px 0 0;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.coach-rep-h[hidden] { display: none; }
