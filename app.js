@@ -16061,16 +16061,14 @@ function v7SetMode(mode) {
   v7SaveMode();
   v7PaintMode();
   if (HAND.on) { try { handStop(); } catch (e) { /* ignore */ } }
+  /* 두 모델(얼굴·전신)은 한 번 올리면 살려 둔다 — 매번 다시 만들면 5~20초씩 걸리고,
+     프레임은 지금 모드의 파이프라인에만 넘기므로 쉬는 쪽은 CPU를 쓰지 않는다. */
   if (m === 'body') {
-    /* 얼굴 모델은 내려 두고(메모리) 전신 모델을 올린다 */
-    if (CAM.worker) camWorkerKill();
-    CAM.workerOk = false;
-    CAM.model = 'none';
-    CAM.lm = null;
+    BODY.wBusy = false;
     camNote('전신 모드 · 폰을 세워 두거나 눕혀서 머리부터 발까지 한 화면에 담아 주세요');
     if (CAM.on) poseLoad();
   } else {
-    poseStopModel();
+    BODY.wBusy = false;
     BODY.lm = null; BODY.sm = null; BODY.res = null;
     camNote('얼굴 모드 · 얼굴이 화면 가운데 오게 해 주세요');
     if (CAM.on) camLoadModel();
