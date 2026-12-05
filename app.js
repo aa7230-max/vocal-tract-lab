@@ -13445,8 +13445,12 @@ async function boot() {
       v6NoteStats(performance.now());
       return { notes: V6.notes.length, breaks: V6.breaks.map((b) => v6NoteName(b.midi)) };
     },
-    focus: () => ({ on: FOC.on }),
-    setFocus: (on) => { focusApply(on); return FOC.on; },
+    focus: () => ({ on: PANEL_CORE.every((id) => PANEL.on[id]) && !PANEL.on.tools, panels: PANEL_IDS.filter((id) => PANEL.on[id]) }),
+    setFocus: (on) => {
+      for (const id of PANEL_IDS) PANEL.on[id] = on ? PANEL_CORE.indexOf(id) >= 0 : false;
+      panelApply();
+      return PANEL_IDS.filter((id) => PANEL.on[id]);
+    },
     v5: () => {
       const L = S.live;
       const s = L.v5s;
