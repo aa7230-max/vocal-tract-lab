@@ -2691,7 +2691,7 @@ body.is-embedded #btnMsDsp { display: none; }
 
 /* ---------- responsive ---------- */
 @media (min-width: 640px) {
-  .core-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .core-grid { grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); }
   .v5viz { grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); }
 }
 @media (min-width: 1025px) {
@@ -2913,3 +2913,151 @@ body.hud55-on { overflow: hidden; }
 .lyric55-row .del { min-height: 44px; }
 .pnrem-row .tool-chip, .pnrem-row .mini-btn { min-height: 44px; }
 .cam-plus > summary { min-height: 46px; }
+
+/* ============================================================
+   v6.0 — 성대뷰 즉각 반응 · 고무줄 탄성 · 음정-두께 곡선 · 집중 모드
+   ============================================================ */
+
+/* ---------- 성대 고무줄 뷰 카드 (성문 + 단면 + 곡선) ---------- */
+.v6-card { padding: 10px; }
+.v6-stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; align-items: start; }
+.v6-glottis { position: relative; height: 182px; }
+.v6-side { min-width: 0; }
+.v6-side-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; margin-bottom: 4px; font-size: 8.5px; font-weight: 700; color: var(--ink-3); }
+.v6-side-head em { font-style: normal; font-weight: 600; color: var(--ink-3); opacity: .8; }
+.v6-stage .v6-side canvas {
+  display: block; width: 100%; height: 104px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, transparent); background: #06111a;
+}
+.v6-wait {
+  position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%);
+  padding: 3px 10px; border-radius: 99px; white-space: nowrap;
+  font-size: 9.5px; font-weight: 800; letter-spacing: -.01em;
+  color: #a5f3fc; background: rgba(3, 18, 26, .78);
+  border: 1px solid rgba(94, 234, 212, .34);
+  box-shadow: 0 0 16px -6px rgba(94, 234, 212, .6);
+  transition: opacity .14s ease;
+  pointer-events: none;
+}
+.v6-wait[hidden] { display: none; }
+.v6-flow-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 7px; }
+.v6-flow {
+  font-size: 9.5px; font-weight: 800; border-radius: 6px; padding: 2px 7px; white-space: nowrap;
+  color: var(--ink-2); background: var(--panel-2); border: 1px solid var(--line-2);
+}
+.v6-flow.idle { color: var(--ink-3); font-weight: 700; }
+.v6-flow.leak { color: #0e7490; background: color-mix(in srgb, #22d3ee 16%, var(--panel)); border-color: color-mix(in srgb, #22d3ee 44%, transparent); }
+.v6-flow.press { color: #b91c1c; background: color-mix(in srgb, #fb7185 18%, var(--panel)); border-color: color-mix(in srgb, #fb7185 46%, transparent); }
+.v6-flow.balanced { color: var(--accent-2); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 34%, transparent); }
+.v6-flow.waiting { color: #0f766e; background: color-mix(in srgb, #14b8a6 12%, var(--panel)); border-color: color-mix(in srgb, #14b8a6 30%, transparent); }
+.v6-phys { font-size: 9px; font-weight: 700; color: var(--ink-3); white-space: nowrap; }
+.v6-flow-sub { flex: 1 1 100%; font-size: 8.5px; line-height: 1.35; color: var(--ink-3); }
+.v6-chart-wrap { margin-top: 7px; padding: 5px 6px 3px; border-radius: 10px; border: 1px solid var(--line-2); background: #06111a; }
+.v6-chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 8.5px; color: rgba(190, 225, 235, .58); }
+.v6-chart-head em { font-style: normal; font-weight: 800; color: #5eead4; }
+.v6-chart-head em.break { color: #fbbf24; }
+#pitchThickCanvas { display: block; width: 100%; height: 94px; margin-top: 2px; }
+@media (prefers-color-scheme: dark) {
+  .v6-flow.leak { color: #67e8f9; }
+  .v6-flow.press { color: #fda4af; }
+  .v6-flow.balanced { color: var(--accent-2); }
+  .v6-flow.waiting { color: #5eead4; }
+}
+@media (min-width: 540px) {
+  .v6-stage { grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr); }
+  .v6-glottis { height: 196px; }
+  .v6-stage .v6-side canvas { height: 150px; }
+  #pitchThickCanvas { height: 104px; }
+}
+@media (min-width: 1025px) {
+  .v6-glottis { height: 214px; }
+  .v6-stage .v6-side canvas { height: 176px; }
+}
+
+/* ---------- 집중 모드에만 보이는 것 / 숨기는 것 ---------- */
+.focus-only { display: none; }
+body.focus .focus-only { display: inline-flex; }
+body.focus .focus-hide { display: none !important; }
+.focus-drill {
+  display: none;
+  margin-top: 7px; padding: 8px 9px; border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+}
+body.focus .focus-drill:not([hidden]) { display: block; }
+.fd-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.fd-top b { font-size: 11px; }
+.fd-top span { font-size: 11px; font-weight: 800; color: var(--accent-2); font-variant-numeric: tabular-nums; }
+.fd-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 8.5px; color: var(--ink-2); font-weight: 700; }
+.fd-foot .link-btn { min-height: 34px; font-size: 9.5px; }
+
+/* ---------- 집중 모드 레이아웃 ---------- */
+body.focus .st-left { display: none; }
+body.focus #hud,
+body.focus #metricsCard,
+body.focus .v5stack,
+body.focus .cockpit,
+body.focus .strip,
+body.focus #foldRx,
+body.focus #lab,
+body.focus #studio55,
+body.focus #tools,
+body.focus .more,
+body.focus .guide,
+body.focus .live-alert,
+body.focus .status-row,
+body.focus .an-tabs { display: none !important; }
+body.focus .live-lock .lock-text span { display: none; }
+body.focus .studio { display: block; }
+body.focus .st-right { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+body.focus #anatomyCard { order: 1; padding: 0; border: 0; background: none; box-shadow: none; }
+body.focus #anatomyCard .an-panels { display: block; }
+body.focus #anatomyCard .an-tabs { display: none; }
+body.focus #anSagittal { display: none !important; }
+body.focus #anGlottis { display: block; }
+body.focus #coreV5 { order: 2; }
+body.focus #glottisCard {
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+body.focus #glottisCard .card-head { margin-bottom: 8px; }
+body.focus #glottisCard .card-head p { display: block; }
+body.focus #glottisCard .card-head h2 { font-size: 13.5px; }
+body.focus #glottisCard .readout-row,
+body.focus #glottisCard .meter-pair,
+body.focus #glottisCard .state-strip { display: none; }
+body.focus .v6-glottis { height: min(29vh, 230px); }
+body.focus .v6-side canvas { height: min(16vh, 108px); }
+body.focus #pitchThickCanvas { height: 92px; }
+body.focus #glottisCard .card-head p { font-size: 8.5px; }
+@media (min-width: 540px) {
+  body.focus .studio { display: block; }
+  body.focus .v6-glottis { height: min(31vh, 270px); }
+  body.focus .v6-side canvas { height: min(17vh, 144px); }
+  body.focus #pitchThickCanvas { height: 108px; }
+}
+@media (max-width: 539px) {
+  body.focus .bar-top { display: none; }
+  body.focus .hero-row { margin-top: 2px; }
+}
+/* 컴팩트 상단 바 */
+body.focus .bar-top p { display: none; }
+body.focus .bar-top { align-items: center; }
+body.focus .brand h1 { font-size: 15px; }
+body.focus .bar-controls #btnCal,
+body.focus .bar-controls .cam-mini,
+body.focus .bar-controls #btnTools { display: none; }
+body.focus .live-alert { display: none; }
+body.focus .status-row { display: none; }
+body.focus .hero-row { gap: 8px; }
+body.focus .embed-note { display: none; }
+body.focus .main { padding-top: 8px; }
+.focus-btn.is-focus {
+  color: var(--on-accent);
+  background: linear-gradient(180deg, var(--accent), var(--accent-2));
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  font-weight: 800;
+}

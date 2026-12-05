@@ -28,8 +28,9 @@
     </div>
 
     <div class="bar-meta" id="barMeta">
-      <span class="ver-badge" id="verWeb" title="지금 열려 있는 웹 버전">웹 v5.5.0</span>
+      <span class="ver-badge" id="verWeb" title="지금 열려 있는 웹 버전">웹 v6.0.0</span>
       <span class="ver-badge apk" id="verApk" title="지금 실행 중인 앱(APK) 버전" hidden>앱 —</span>
+      <button class="upd-btn focus-btn" id="btnFocus" type="button" aria-pressed="true" aria-label="연습 집중 모드와 전체 스튜디오 전환" title="지금은 집중 모드예요 — 전체 스튜디오로 전환"><span class="fb-ic" id="focusIcon" aria-hidden="true">🎯</span> <span>집중 모드</span></button>
       <button class="upd-btn" id="btnUpdate" type="button" aria-label="업데이트 확인">🔄 <span>업데이트 확인</span></button>
       <button class="upd-btn hud-btn" id="btnHud55" type="button" aria-pressed="false" aria-label="스테이지 HUD 켜기">🎤 <span>스테이지 HUD</span></button>
       <span class="upd-toast" id="updToast" role="status" aria-live="polite"></span>
@@ -335,7 +336,7 @@
           <header class="card-head">
             <div>
               <h2>지금 핵심</h2>
-              <p>연습 중 눈에 두는 네 가지 · 음향 추정</p>
+              <p>연습 중 눈에 두는 핵심 수치 · 음향 추정</p>
             </div>
             <div class="badge-col">
               <span class="badge ghost est" title="단일 마이크 스펙트럼에서 계산한 음향 추정치입니다">음향 추정</span>
@@ -343,6 +344,11 @@
             </div>
           </header>
           <div class="core-grid">
+            <div class="core-tile core-note" id="coreNoteTile" title="지금 잡힌 음정과 가장 가까운 반음 대비 센트 편차">
+              <span>음정 · 센트</span><b id="coreNote">—</b>
+              <div class="mg-track"><i id="coreNoteBar" class="mg-fill"></i></div>
+              <em id="coreNoteSub">마이크를 켜면 표시</em>
+            </div>
             <div class="core-tile" title="H1−H2·스펙트럼 기울기로 추정한 성대 접촉률. EGG 실측이 아닙니다.">
               <span>접촉률 CQ</span><b id="coreCq">—</b>
               <div class="mg-track"><i id="coreCqBar" class="mg-fill"></i></div>
@@ -358,7 +364,7 @@
               <div class="mg-track"><i id="coreDepthBar" class="mg-fill"></i></div>
               <em id="coreDepthSub">깊은 지지 ≥60</em>
             </div>
-            <div class="core-tile" title="2–4kHz 에너지 밀도와 F1/F2 안정성으로 본 고음 초점.">
+            <div class="core-tile focus-hide" title="2–4kHz 에너지 밀도와 F1/F2 안정성으로 본 고음 초점.">
               <span>고음 초점</span><b id="coreFocus">—</b>
               <div class="mg-track"><i id="coreFocusBar" class="mg-fill"></i></div>
               <em id="coreFocusSub">앞쪽 초점 ≥58</em>
@@ -370,21 +376,16 @@
             <span class="bc" id="bcNas55">비음 —</span>
             <span class="bc" id="bcVib55">비브라토 —</span>
           </div>
-          <div class="core-fold">
-            <div class="core-fold-head"><span>성대 단면 · 업피치 / 다운피치</span><em id="coreFoldHint">CT 신전 ↔ TA 두께</em></div>
-            <div class="fold-side">
-              <canvas id="foldSideCanvas" aria-label="성대 단면 · 업피치(CT)/다운피치(TA) 접촉"></canvas>
-              <div class="fold-read">
-                <span>업피치(CT)<b id="foldCt">—</b></span>
-                <span>다운피치(TA)<b id="foldTa">—</b></span>
-                <span>접촉 면적<b id="foldContact">—</b></span>
-              </div>
-            </div>
-          </div>
           <div class="core-rx">
             <span class="cr-tag">한 줄 처방</span>
             <p id="v5RxLine">실시간 마이크를 켜면 지금 약점에 맞춘 한 줄 처방이 나옵니다.</p>
-            <button class="mini-btn cr-open" id="rxOpen" type="button">처방 열기</button>
+            <button class="mini-btn cr-open focus-only" id="focusDrillBtn" type="button">3초 드릴</button>
+            <button class="mini-btn cr-open focus-hide" id="rxOpen" type="button">처방 열기</button>
+          </div>
+          <div class="focus-drill focus-only" id="focusDrillBox" hidden>
+            <div class="fd-top"><b id="focusDrillName">—</b><span class="mono" id="focusDrillCount">0 / 5</span></div>
+            <div class="drill-track" id="focusDrillTrack"><i id="focusDrillHold"></i></div>
+            <div class="fd-foot"><span id="focusDrillMsg">3초 유지하면 1회 성공</span><button class="link-btn" id="focusDrillStop" type="button">그만두기</button></div>
           </div>
         </section>
 
@@ -396,20 +397,41 @@
           </div>
           <div class="an-panels">
             <div class="an-panel is-on" id="anGlottis" role="tabpanel">
-<section class="card" id="glottisCard">
+<section class="card v6-card" id="glottisCard">
           <header class="card-head">
             <div>
-              <h2>성대 뷰</h2>
-              <p>후두경 시점 · 2-질량 점막파</p>
+              <h2>성대 고무줄 뷰</h2>
+              <p>위(성문) + 옆(단면) 한눈에 · 음성에 즉각 반응</p>
             </div>
             <div class="badge-col">
               <span class="badge" id="glBadgeReg">두성 M2</span>
               <span class="badge ghost" id="glBadgeSlow">슬로모션 ×170</span>
             </div>
           </header>
-          <div class="screen glottis-screen">
-            <canvas id="glottisCanvas" aria-label="성대 진동 애니메이션"></canvas>
-            <div class="screen-tag mono" id="glTag">STROBE · 2.6 Hz</div>
+          <div class="v6-stage">
+            <div class="screen glottis-screen v6-glottis">
+              <canvas id="glottisCanvas" aria-label="성대 진동 애니메이션"></canvas>
+              <div class="screen-tag mono" id="glTag">STROBE · 2.6 Hz</div>
+              <div class="v6-wait" id="v6Wait">호흡 대기 · 소리 내면 즉시 반응</div>
+            </div>
+            <div class="v6-side">
+              <div class="v6-side-head"><span>성대 단면</span><em id="v6SideHint">CT 신전 ↔ TA 두께</em></div>
+              <canvas id="foldSideCanvas" aria-label="성대 단면 · 업피치(CT)/다운피치(TA) 접촉"></canvas>
+              <div class="fold-read">
+                <span>업피치(CT)<b id="foldCt">—</b></span>
+                <span>다운피치(TA)<b id="foldTa">—</b></span>
+                <span>접촉 면적<b id="foldContact">—</b></span>
+              </div>
+            </div>
+          </div>
+          <div class="v6-flow-row">
+            <span class="v6-flow idle" id="v6Flow">측정 대기</span>
+            <span class="v6-phys" id="v6Phys">성대 상태 —</span>
+            <span class="v6-flow-sub" id="v6FlowSub">소리를 내면 성문 틈·과압을 봅니다</span>
+          </div>
+          <div class="v6-chart-wrap">
+            <div class="v6-chart-head"><span>음정 → 성대 두께 (TA%)</span><em id="v6Break">전환 지점 없음</em></div>
+            <canvas id="pitchThickCanvas" aria-label="음정별 성대 두께 곡선과 빠사지오 전환 지점"></canvas>
           </div>
           <div class="readout-row">
             <div class="ro"><span>성문 개방률</span><b id="glOpen">—</b></div>

@@ -776,7 +776,7 @@ function vibratoScan(frames) {
    '추정'입니다. EGG(전기성문파형), 후두경, MRI 실측이 아닙니다.
    UI에서도 항상 '음향 추정'으로 표시합니다.
    ============================================================ */
-const V5_VERSION = '5.5.0';
+const V5_VERSION = '6.0.0';
 
 /* 대역 평균 파워(dB) — 스펙트럼은 dB라서 파워로 되돌려 평균한다 */
 function specBandDb(spec, binHz, lo, hi, n) {
@@ -1531,6 +1531,13 @@ function drawGlottis(g, W, H, st) {
   /* v5 CT/TA: TA 우세면 성대 몸통이 두껍게 부풀고, CT 우세면 얇게 당겨진다 */
   const taN = clamp((st.ta == null ? 50 : st.ta) / 100, 0, 1);
   const contactN = clamp((st.contact == null ? 50 : st.contact) / 100, 0, 1);
+  /* v6 — 길이(CT 신전)와 두께(TA) 변화폭을 크게 벌려 고무줄처럼 보이게 한다.
+     저음·흉성(ct≈10%) = 최대 길이의 58%로 짧고 도톰, 고음·두성(ct≈95%) = 95%로 길고 팽팽. */
+  const rest = clamp(st.rest == null ? 0 : st.rest, 0, 1);
+  const ctSrc = st.ct == null ? 10 + 82 * stretch : st.ct;
+  const ctV = clamp((ctSrc - 6) / 70, 0, 1);
+  const taV = 1 - ctV;
+  const ySpan = 0.58 + 0.37 * ctV;
   /* adduction sets how long the glottis stays open and how completely it
      closes: a pressed setting (add -> 1) closes longer and tighter, a breathy
      one (add -> 0) keeps a gap and never fully closes */
@@ -1540,6 +1547,8 @@ function drawGlottis(g, W, H, st) {
   if (p < oq) open01 = 0.5 * (1 - Math.cos((Math.PI * p) / oq));
   else open01 = 0.5 * (1 + Math.cos((Math.PI * (p - oq)) / (1 - oq)));
   open01 = clamp(open01, 0, 1);
+  /* 호흡 대기: 진동을 멈추고 앞(전)은 활짝, 뒤(후)는 붙는 V자 열림 자세로 정착 */
+  const openQ = clamp(lerp(open01, 1, rest), 0, 1);
   const lvl = clamp(st.level == null ? 0.6 : st.level, 0.08, 1);
 
   g.clearRect(0, 0, W, H);
@@ -1547,7 +1556,6 @@ function drawGlottis(g, W, H, st) {
   const cy = H * 0.5;
   const ry = Math.min(H * 0.42, W * 0.36);
   const rx = ry * 0.86;
-  const openQ = open01;
 
   /* backdrop */
   const bg = g.createRadialGradient(cx, cy, ry * 0.2, cx, cy, Math.max(W, H) * 0.75);
@@ -1589,14 +1597,16 @@ function drawGlottis(g, W, H, st) {
   g.translate(cx, cy);
 
   const taper = (y) => Math.pow(Math.max(0, Math.cos((y * Math.PI) / 2)), 0.5);
-  const gapMax = rx * 0.34 * (0.42 + 0.58 * lvl) * (minGap + (1 - minGap) * openQ) * (0.94 + 0.12 * taN);
-  const waveAmp = rx * 0.05 * (0.25 + 0.75 * openQ) * (0.5 + 0.5 * lvl) * (0.85 + 0.35 * taN);
-  /* a stretched fold is longer and its vibrating body thinner */
-  const bodyIn = 0.94 * (1 - 0.05 * stretch) * (1 + 0.03 * taN);
-  const thin = 1 - 0.18 * stretch + 0.16 * taN;
+  const gapMax = rx * 0.34 * (0.42 + 0.58 * lvl) * (minGap + (1 - minGap) * openQ) * (1 + 0.2 * rest) * (0.9 + 0.18 * taV);
+  const waveAmp = rx * (0.03 + 0.075 * taV) * (0.25 + 0.75 * openQ) * (0.5 + 0.5 * lvl) * (1 - rest);
+  /* 신전하면 길고 가는 몸통, TA 우세면 폭이 넓고 둥근 몸통 */
+  const bodyIn = (0.78 + 0.22 * taV) * (1 + 0.02 * taN);
+  const thin = 0.76 + 0.5 * taV;
   const nSeg = 54;
+  /* 호흡 대기 V자: 앞은 열리고 뒤(피열연골)는 붙는 모양 */
+  const vFac = (y) => lerp(1, clamp((0.35 - y) / 1.05, 0.02, 1), rest);
   const edgeX = (y, s) => {
-    const gap = gapMax * taper(y);
+    const gap = gapMax * taper(y) * vFac(y);
     const wave = waveAmp * Math.sin(TAU * 1.4 * p - y * 2.1) * taper(y);
     return s * Math.max(0.6, gap + wave);
   };
@@ -1606,12 +1616,12 @@ function drawGlottis(g, W, H, st) {
   for (let i = 0; i <= nSeg; i++) {
     const y = -1 + (2 * i) / nSeg;
     const x = edgeX(y, 1);
-    i === 0 ? g.moveTo(x, y * ry) : g.lineTo(x, y * ry);
+    i === 0 ? g.moveTo(x, y * ry * ySpan) : g.lineTo(x, y * ry * ySpan);
   }
   for (let i = nSeg; i >= 0; i--) {
     const y = -1 + (2 * i) / nSeg;
     const x = edgeX(y, -1);
-    g.lineTo(x, y * ry);
+    g.lineTo(x, y * ry * ySpan);
   }
   g.closePath();
   const lum = g.createLinearGradient(0, -ry, 0, ry);
@@ -1636,9 +1646,9 @@ function drawGlottis(g, W, H, st) {
     g.restore();
     g.strokeStyle = `rgba(150,235,255,${0.16 * openQ})`;
     g.lineWidth = 1.2;
-    for (let k = 0; k < 4; k++) {
-      const yy = ry * (0.95 - ((st.t * 0.35 + k * 0.25) % 1) * 0.9);
-      const w = gapMax * 0.55 * taper(clamp(yy / ry, -1, 1));
+    for (let k = 0; k < 3; k++) {
+      const yy = ry * ySpan * (0.95 - ((st.t * 0.35 + k * 0.3) % 1) * 0.9);
+      const w = gapMax * 0.55 * taper(clamp(yy / (ry * ySpan), -1, 1));
       g.beginPath();
       g.moveTo(-w, yy + 4);
       g.lineTo(0, yy - 3);
@@ -1653,13 +1663,13 @@ function drawGlottis(g, W, H, st) {
     let started = false;
     for (let i = 0; i <= nSeg; i++) {
       const y = -1 + (2 * i) / nSeg;
-      const ox = s * rx * bodyIn * Math.sqrt(Math.max(0, 1 - y * y * 0.97)) * (1 + 0.05 * stretch);
+      const ox = s * rx * bodyIn * Math.sqrt(Math.max(0, 1 - y * y * 0.97)) * (0.99 + 0.06 * ctV);
       const x = ox + s * 0.5;
-      if (!started) { g.moveTo(x, y * ry); started = true; } else g.lineTo(x, y * ry);
+      if (!started) { g.moveTo(x, y * ry * ySpan); started = true; } else g.lineTo(x, y * ry * ySpan);
     }
     for (let i = nSeg; i >= 0; i--) {
       const y = -1 + (2 * i) / nSeg;
-      g.lineTo(edgeX(y, s), y * ry);
+      g.lineTo(edgeX(y, s), y * ry * ySpan);
     }
     g.closePath();
     const grad = g.createLinearGradient(s * rx, 0, 0, 0);
@@ -1675,7 +1685,7 @@ function drawGlottis(g, W, H, st) {
     for (let i = 0; i <= nSeg; i++) {
       const y = -1 + (2 * i) / nSeg;
       const x = edgeX(y, s);
-      i === 0 ? g.moveTo(x, y * ry) : g.lineTo(x, y * ry);
+      i === 0 ? g.moveTo(x, y * ry * ySpan) : g.lineTo(x, y * ry * ySpan);
     }
     g.strokeStyle = 'rgba(255,214,226,0.75)';
     g.lineWidth = 1.6;
@@ -1685,8 +1695,8 @@ function drawGlottis(g, W, H, st) {
     g.save();
     g.globalCompositeOperation = 'screen';
     g.beginPath();
-    g.ellipse(s * rx * 0.46, -ry * 0.22, rx * 0.18 * thin, ry * 0.3, s * 0.18, 0, TAU);
-    const hl = g.createRadialGradient(s * rx * 0.46, -ry * 0.22, 1, s * rx * 0.46, -ry * 0.22, rx * 0.3);
+    g.ellipse(s * rx * 0.46, -ry * ySpan * 0.22, rx * 0.18 * thin, ry * ySpan * 0.3, s * 0.18, 0, TAU);
+    const hl = g.createRadialGradient(s * rx * 0.46, -ry * ySpan * 0.22, 1, s * rx * 0.46, -ry * ySpan * 0.22, rx * 0.3);
     hl.addColorStop(0, 'rgba(255,220,232,0.20)');
     hl.addColorStop(1, 'rgba(255,220,232,0)');
     g.fillStyle = hl;
@@ -1694,9 +1704,39 @@ function drawGlottis(g, W, H, st) {
     g.restore();
   }
 
+  /* 고무줄 장력선: 신전할 때 성대를 따라 팽팽하게 당겨진 선 */
+  if (ctV > 0.42) {
+    const a = clamp((ctV - 0.42) / 0.58, 0, 1);
+    g.save();
+    g.setLineDash([3, 4]);
+    g.lineWidth = 1.1;
+    for (const s of [-1, 1]) {
+      for (const k of [0.42, 0.66, 0.88]) {
+        g.strokeStyle = `rgba(94,234,212,${0.10 + 0.34 * a})`;
+        g.beginPath();
+        g.moveTo(s * rx * bodyIn * k, -ry * ySpan * 0.9);
+        g.lineTo(s * rx * bodyIn * k, ry * ySpan * 0.86);
+        g.stroke();
+      }
+    }
+    /* 길이 방향 장력 화살표 */
+    g.setLineDash([]);
+    g.strokeStyle = `rgba(94,234,212,${0.15 + 0.45 * a})`;
+    g.lineWidth = 1.2;
+    for (const s of [-1, 1]) {
+      const y0 = -ry * ySpan * 0.9, y1 = -ry * ySpan * 0.66;
+      g.beginPath();
+      g.moveTo(0, y0);
+      g.lineTo(0, y1);
+      g.moveTo(-3, y0 + 4); g.lineTo(0, y0); g.lineTo(3, y0 + 4);
+      g.stroke();
+    }
+    g.restore();
+  }
+
   /* arytenoids (posterior) */
   for (const s of [-1, 1]) {
-    const ax = s * rx * 0.19, ay = ry * 0.88;
+    const ax = s * rx * 0.19, ay = ry * ySpan * 0.88;
     g.beginPath();
     g.ellipse(ax, ay, rx * 0.13, rx * 0.09, 0, 0, TAU);
     const ag = g.createRadialGradient(ax - s * 4, ay - 3, 1, ax, ay, rx * 0.16);
@@ -1706,25 +1746,105 @@ function drawGlottis(g, W, H, st) {
     g.fill();
   }
 
-  /* closed phase: contact line */
-  if (openQ < 0.08) {
+  /* 성문 틈(바람 누출)과 과압 접촉 — 실시간 모양·색 표시 */
+  const leak = !!st.leak;
+  const press = !!st.press;
+  if (leak) {
+    const yTop = ry * ySpan * 0.46;
+    const yBot = ry * ySpan * 0.90;
+    const w = rx * 0.125;
+    g.save();
+    g.beginPath();
+    g.moveTo(0, yTop);
+    g.lineTo(w, yBot);
+    g.lineTo(-w, yBot);
+    g.closePath();
+    const cg = g.createLinearGradient(0, yTop, 0, yBot);
+    cg.addColorStop(0, 'rgba(20,80,105,0.55)');
+    cg.addColorStop(1, 'rgba(70,210,240,0.34)');
+    g.fillStyle = cg;
+    g.fill();
+    g.strokeStyle = 'rgba(120,240,255,0.72)';
+    g.lineWidth = 1.2;
+    g.stroke();
+    /* 틈으로 새는 공기: 시안 입자 */
+    g.globalCompositeOperation = 'lighter';
+    for (let k = 0; k < 6; k++) {
+      const u = ((st.t * 0.5 + k * 0.18) % 1);
+      const yy = lerp(yTop + 2, yBot - 2, u);
+      const ww = (w * (yy - yTop)) / Math.max(1, yBot - yTop);
+      const px = Math.sin((k * 2.3) + st.t * 2.4) * ww * 0.62;
+      g.fillStyle = `rgba(150,245,255,${0.8 * Math.sin(Math.PI * u)})`;
+      g.beginPath();
+      g.arc(px, yy, 1.6, 0, TAU);
+      g.fill();
+    }
+    g.restore();
+  }
+
+  /* closed phase: contact line — 균형(청록) / 과압(주홍 압력 발광) */
+  if (openQ < 0.08 && rest < 0.5) {
     g.save();
     g.globalCompositeOperation = 'lighter';
     const a = (0.08 - openQ) / 0.08;
-    g.strokeStyle = `rgba(255,236,242,${0.5 * a})`;
-    g.lineWidth = 2.2 + 1.6 * contactN;
-    g.shadowColor = 'rgba(255,190,215,0.8)';
-    g.shadowBlur = 10;
+    if (press) {
+      g.strokeStyle = `rgba(255,132,86,${0.28 + 0.6 * a})`;
+      g.lineWidth = 3.2 + 2.6 * contactN;
+      g.shadowColor = 'rgba(255,96,48,0.95)';
+      g.shadowBlur = 16;
+    } else {
+      g.strokeStyle = `rgba(150,240,225,${0.34 + 0.42 * a})`;
+      g.lineWidth = 2.2 + 1.6 * contactN;
+      g.shadowColor = 'rgba(120,235,215,0.8)';
+      g.shadowBlur = 10;
+    }
     g.beginPath();
-    g.moveTo(0, -ry * 0.72);
-    g.lineTo(0, ry * 0.7);
+    g.moveTo(0, -ry * ySpan * 0.72);
+    g.lineTo(0, ry * ySpan * 0.7);
     g.stroke();
+    /* 과압: 접촉면에서 새어 나오는 압력 발광선 */
+    if (press) {
+      g.lineWidth = 1.2;
+      for (let k = 0; k < 4; k++) {
+        const yy = lerp(-ry * ySpan * 0.62, ry * ySpan * 0.6, k / 3);
+        const pulse = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(st.t * 6 + k));
+        g.strokeStyle = `rgba(255,168,96,${0.5 * pulse})`;
+        g.beginPath();
+        g.moveTo(0, yy);
+        g.lineTo((k % 2 ? 1 : -1) * rx * 0.22, yy - 3);
+        g.stroke();
+      }
+    }
     g.restore();
   }
 
   g.restore();
 
   /* labels */
+  /* 캔버스 위 상태 배지 — 지금 성대의 물리 상태 요약 */
+  if (ctV > 0 || st.ct != null || rest > 0.5) {
+    const phys = rest > 0.5 ? '호흡 대기 · 진동 정지'
+      : ctV <= 0.35 ? '짧고 두꺼움 · TA 우세'
+        : ctV >= 0.68 ? '길고 얇음 · CT 신전'
+          : '균형 믹스';
+    g.save();
+    g.font = '700 9px Pretendard, system-ui, sans-serif';
+    g.textAlign = 'right';
+    const tw = g.measureText(phys).width;
+    const bh = 15, by = 8;
+    const bx = W - 7 - (tw + 12);
+    g.fillStyle = 'rgba(4,20,28,0.74)';
+    g.beginPath();
+    if (g.roundRect) { g.roundRect(bx, by, tw + 12, bh, 7); } else { g.rect(bx, by, tw + 12, bh); }
+    g.fill();
+    g.strokeStyle = 'rgba(94,234,212,0.28)';
+    g.lineWidth = 1;
+    g.stroke();
+    g.fillStyle = 'rgba(190,240,250,0.92)';
+    g.fillText(phys, W - 13, by + 10.6);
+    g.restore();
+  }
+
   g.save();
   g.fillStyle = 'rgba(150,200,215,0.55)';
   g.font = '600 9px Pretendard, system-ui, sans-serif';
@@ -5299,12 +5419,34 @@ function v5DrillStop() {
   DRILL.holdStart = 0;
   const box = $('drillBox');
   if (box) box.hidden = true;
+  const fbox = $('focusDrillBox');
+  if (fbox) fbox.hidden = true;
+  const fbtn = $('focusDrillBtn');
+  if (fbtn) fbtn.textContent = '3초 드릴';
 }
 function v5DrillPaint() {
   txt('drillCount', DRILL.count + ' / ' + DRILL.target);
   txt('drillMsg', DRILL.msg || '');
   const track = $('drillTrack');
   if (track) track.classList.toggle('is-done', DRILL.done);
+  v6FocusDrillPaint();
+}
+
+/* v6 집중 모드의 3초 드릴 표시 — 같은 DRILL 상태를 그대로 비춘다 */
+function v6FocusDrillPaint() {
+  const box = $('focusDrillBox');
+  if (!box) return;
+  box.hidden = !DRILL.on;
+  const btn = $('focusDrillBtn');
+  if (btn) btn.textContent = DRILL.on ? '드릴 중…' : '3초 드릴';
+  if (!DRILL.on) return;
+  txt('focusDrillName', (DRILL.item && DRILL.item.title) || '—');
+  txt('focusDrillCount', DRILL.count + ' / ' + DRILL.target);
+  txt('focusDrillMsg', DRILL.msg || '');
+  const track = $('focusDrillTrack');
+  if (track) track.classList.toggle('is-done', !!DRILL.done);
+  const src = $('drillHold'), dst = $('focusDrillHold');
+  if (src && dst) dst.style.width = src.style.width || '0%';
 }
 function v5DrillTick(now, ui) {
   if (!DRILL.on) return;
@@ -5861,34 +6003,42 @@ function drawPassaggioMap() {
 
 /* ---- 성대 단면: 업피치(CT) / 다운피치(TA) ---- */
 function drawFoldSide(g, W, H, st) {
-  const ct = clamp((st.ct == null ? 40 : st.ct) / 100, 0, 1);
-  const ta = 1 - ct;
+  const ctRaw = st.ct == null ? 40 : st.ct;
+  const ctV = clamp((ctRaw - 6) / 70, 0, 1);
+  const taV = 1 - ctV;
   const contact = clamp((st.contact == null ? 50 : st.contact) / 100, 0, 1);
   const ph = st.phase || 0;
+  const rest = clamp(st.rest == null ? 0 : st.rest, 0, 1);
   const open = clamp(st.open == null ? 0.4 : st.open, 0, 1);
+  const leak = !!st.leak;
+  const press = !!st.press;
   g.clearRect(0, 0, W, H);
   const bg = g.createLinearGradient(0, 0, 0, H);
   bg.addColorStop(0, '#0b2431');
   bg.addColorStop(1, '#05111a');
   g.fillStyle = bg;
   g.fillRect(0, 0, W, H);
-  const cy = H * 0.56;
-  const x0 = W * (0.13 + 0.05 * (1 - ct));
-  const x1 = W * (0.87 - 0.05 * (1 - ct));
-  const len = x1 - x0;
-  const thick = H * (0.12 + 0.24 * ta);
-  const lift = H * 0.04 * Math.sin(TAU * ph);
-  /* 점막파: CT는 얇고 빠르게, TA는 두껍고 크게 */
-  const wave = (H * 0.02 + H * 0.045 * ta) * Math.sin(TAU * ph * 1.4);
-  /* 앞(갑상연골) · 뒤(피열연골) 벽 */
+
+  const cy = H * 0.57;
+  /* 고무줄 길이: 최대 길이의 58%(짧고 뭉툭) ~ 95%(길고 팽팽) */
+  const maxLen = W * 0.82;
+  const len = maxLen * (0.58 + 0.37 * ctV);
+  const x0 = W / 2 - len / 2;
+  const x1 = W / 2 + len / 2;
+  /* 두께: 얇은 가장자리(CT) ~ 도톰한 몸통(TA) — 약 4배 차이 */
+  const thick = H * (0.075 + 0.255 * taV);
+  const wave = (H * 0.012 + H * 0.05 * taV) * Math.sin(TAU * ph * 1.4) * (1 - rest);
+
+  /* 앞(갑상연골) · 뒤(피열연골) 벽 — 길이에 맞춰 함께 벌어진다 */
   g.fillStyle = 'rgba(146,200,218,0.16)';
   g.beginPath(); g.ellipse(x0 - 5, cy, 6, H * 0.34, 0, 0, TAU); g.fill();
   g.fillStyle = 'rgba(231,159,178,0.28)';
   g.beginPath(); g.ellipse(x1 + 4, cy, 5, H * 0.16, 0, 0, TAU); g.fill();
-  g.strokeStyle = 'rgba(150,200,215,0.28)';
+  g.strokeStyle = 'rgba(150,200,215,0.22)';
   g.lineWidth = 1;
-  g.beginPath(); g.moveTo(x0, cy + thick * 0.9 + 6); g.lineTo(x1, cy + thick * 0.9 + 6); g.stroke();
-  /* 성대 몸통 */
+  g.beginPath(); g.moveTo(x0, cy + thick * 0.9 + 8); g.lineTo(x1, cy + thick * 0.9 + 8); g.stroke();
+
+  /* 성대 몸통 — 두꺼울수록 위로 크게 부풀고 점막파도 크다 */
   g.beginPath();
   g.moveTo(x0, cy);
   g.bezierCurveTo(x0 + len * 0.25, cy - thick - wave, x0 + len * 0.75, cy - thick - wave, x1, cy);
@@ -5902,15 +6052,67 @@ function drawFoldSide(g, W, H, st) {
   g.fill();
   g.strokeStyle = 'rgba(255,214,226,0.55)';
   g.stroke();
-  /* 접촉면 (닫힘 면적) */
-  const cw = len * (0.18 + 0.4 * contact);
-  g.fillStyle = 'rgba(255,236,242,' + (0.10 + 0.22 * contact) + ')';
-  g.fillRect(W / 2 - cw / 2, cy - 2 - thick * 0.1, cw, 4 + thick * 0.2);
-  g.strokeStyle = 'rgba(255,236,242,' + (0.3 + 0.4 * contact) + ')';
-  g.beginPath(); g.moveTo(W / 2 - cw / 2, cy); g.lineTo(W / 2 + cw / 2, cy); g.stroke();
+
+  /* 장력선 — 신전할수록 팽팽하게 당겨진 고무줄 */
+  if (ctV > 0.42) {
+    const a = clamp((ctV - 0.42) / 0.58, 0, 1);
+    g.save();
+    g.setLineDash([3, 4]);
+    g.lineWidth = 1;
+    for (let k = 1; k <= 3; k++) {
+      const yy = cy - (thick + 2) * (k / 4);
+      g.strokeStyle = 'rgba(94,234,212,' + (0.06 + 0.3 * a) + ')';
+      g.beginPath();
+      g.moveTo(x0 + len * 0.06, yy + 3);
+      g.lineTo(x1 - len * 0.06, yy + 3);
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  /* 접촉면 (닫힘 면적) — 균형은 청록, 과압은 주홍 발광, 누출은 시안 틈 */
+  const cw = len * (0.16 + 0.42 * contact);
+  const cx0 = W / 2 - cw / 2, cx1 = W / 2 + cw / 2;
+  if (press) {
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    const pg = g.createLinearGradient(0, cy - thick * 0.5, 0, cy + thick * 0.5);
+    pg.addColorStop(0, 'rgba(255,120,60,0)');
+    pg.addColorStop(0.5, 'rgba(255,138,72,0.55)');
+    pg.addColorStop(1, 'rgba(255,120,60,0)');
+    g.fillStyle = pg;
+    g.fillRect(cx0, cy - thick * 0.5, cw, thick);
+    g.strokeStyle = 'rgba(255,168,96,0.95)';
+    g.lineWidth = 2;
+    g.beginPath(); g.moveTo(cx0, cy); g.lineTo(cx1, cy); g.stroke();
+    g.restore();
+  } else if (leak) {
+    g.fillStyle = 'rgba(6,12,18,0.92)';
+    g.fillRect(cx0, cy - 1 - thick * 0.04, cw, 3 + thick * 0.07);
+    g.strokeStyle = 'rgba(80,225,255,0.8)';
+    g.lineWidth = 1.2;
+    g.beginPath(); g.moveTo(cx0, cy); g.lineTo(cx1, cy); g.stroke();
+    /* 틈으로 새는 공기 */
+    g.globalCompositeOperation = 'lighter';
+    for (let k = 0; k < 4; k++) {
+      const u = ((st.t * 0.5 + k * 0.25) % 1);
+      const yy = cy - thick * 0.6 - u * H * 0.16;
+      g.fillStyle = 'rgba(120,240,255,' + (0.55 * (1 - u)) + ')';
+      g.beginPath();
+      g.arc(lerp(cx0, cx1, (k + 0.5) / 4), yy, 1.6, 0, TAU);
+      g.fill();
+    }
+    g.globalCompositeOperation = 'source-over';
+  } else {
+    g.fillStyle = 'rgba(190,255,246,' + (0.10 + 0.2 * contact) + ')';
+    g.fillRect(cx0, cy - 2 - thick * 0.1, cw, 4 + thick * 0.2);
+    g.strokeStyle = 'rgba(150,240,225,' + (0.35 + 0.4 * contact) + ')';
+    g.beginPath(); g.moveTo(cx0, cy); g.lineTo(cx1, cy); g.stroke();
+  }
+
   /* CT 신전 화살표 */
-  const ay = H * 0.14;
-  g.strokeStyle = 'rgba(94,234,212,' + (0.35 + 0.55 * ct) + ')';
+  const ay = H * 0.16;
+  g.strokeStyle = 'rgba(94,234,212,' + (0.3 + 0.6 * ctV) + ')';
   g.lineWidth = 1.4;
   g.beginPath(); g.moveTo(x0, ay); g.lineTo(x1, ay); g.stroke();
   for (const [x, s] of [[x0, 1], [x1, -1]]) {
@@ -5918,28 +6120,324 @@ function drawFoldSide(g, W, H, st) {
     g.fillStyle = g.strokeStyle;
     g.fill();
   }
-  g.fillStyle = 'rgba(94,234,212,0.9)';
-  g.font = '600 8px Pretendard, system-ui, sans-serif';
+  g.fillStyle = 'rgba(94,234,212,0.95)';
+  g.font = '700 8.5px Pretendard, system-ui, sans-serif';
   g.textAlign = 'center';
-  g.fillText('CT 신전 · 길이 ' + Math.round(ct * 100) + '%', W / 2, ay - 5);
+  g.fillText('길이 ' + Math.round(58 + 37 * ctV) + '% · 신전 ' + Math.round(ctRaw) + '%', W / 2, ay - 5);
+
   /* TA 두께 화살표 */
-  const tx = W * 0.93;
-  g.strokeStyle = 'rgba(251,113,133,' + (0.3 + 0.5 * ta) + ')';
+  const tx = Math.min(W - 3, x1 + 12);
+  g.strokeStyle = 'rgba(251,113,133,' + (0.3 + 0.6 * taV) + ')';
   g.beginPath(); g.moveTo(tx, cy - thick - 2); g.lineTo(tx, cy + thick * 0.5 + 2); g.stroke();
   for (const [y, s] of [[cy - thick - 2, 1], [cy + thick * 0.5 + 2, -1]]) {
     g.beginPath(); g.moveTo(tx, y); g.lineTo(tx - 3, y + s * 4); g.lineTo(tx + 3, y + s * 4); g.closePath();
     g.fillStyle = g.strokeStyle;
     g.fill();
   }
-  g.fillStyle = 'rgba(251,113,133,0.9)';
+  g.fillStyle = 'rgba(251,113,133,0.95)';
+  g.font = '700 8.5px Pretendard, system-ui, sans-serif';
   g.textAlign = 'right';
-  g.fillText('TA 두께 ' + Math.round(ta * 100) + '%', W - 4, cy + thick * 0.5 + 13);
+  g.fillText('두께 ' + Math.round(taV * 100) + '%', W - 3, cy + thick * 0.5 + 14);
   g.textAlign = 'left';
-  g.fillStyle = 'rgba(190,225,235,0.55)';
-  g.fillText('접촉 면적 ' + Math.round(contact * 100) + '%', 4, H - 4);
+  g.fillStyle = 'rgba(190,225,235,0.6)';
+  g.fillText(rest > 0.5 ? '호흡 대기' : '접촉 면적 ' + Math.round(contact * 100) + '%', 4, H - 4);
   g.fillStyle = 'rgba(190,225,235,0.4)';
   g.textAlign = 'left';
-  g.fillText('전(앞) → 후(뒤)', 4, 10);}
+  g.fillText('전(앞) → 후(뒤)', 4, 10);
+  return { len: 0.58 + 0.37 * ctV, thick: taV };
+}
+
+
+/* ============================================================
+   v6.0 — 음성 활동 추적(무음이면 진동 정지) · 음정-두께 곡선
+   ============================================================ */
+const V6 = {
+  gateDb: -46,        /* 유효 음성 임계 (−46 dBFS) */
+  gateRms: 0.005,
+  releaseMs: 72,      /* 릴리스 60~80ms */
+  on: false,
+  lastAt: 0,
+  instDb: -120,
+  instRms: 0,
+  rest: 1,            /* 1 = V자 호흡 대기, 0 = 발성 중 */
+  cq: null,
+  h1h2: null,
+  ct: null,
+  ta: null,
+  contact: null,
+  leak: false,
+  press: false,
+  fresh: false,
+  trail: [],          /* { t, midi, ta, f0 } */
+  trailAt: 0,
+  notes: [],          /* 음정별 평균 두께 */
+  notesAt: 0,
+  breaks: [],
+  metricAt: 0,
+  phys: '',
+};
+
+/* 마이크 원신호의 순간 레벨 — 45ms 분석 주기를 기다리지 않고 매 프레임 반응 */
+function v6InputRms() {
+  const L = S.live;
+  if (!L || !L.active || !L.buf || !L.buf.length) return 0;
+  /* 45ms 분석 주기를 기다리지 않도록 매 프레임 원신호를 직접 읽는다 */
+  if (L.analyser) {
+    try { L.analyser.getFloatTimeDomainData(L.buf); } catch (e) { /* ignore */ }
+  }
+  const b = L.buf;
+  let sum = 0;
+  for (let i = 0; i < b.length; i++) sum += b[i] * b[i];
+  return Math.sqrt(sum / b.length) * (L.inputGain || 1);
+}
+
+/* 발성 중인가 — 무음이면 성대 진동을 멈춘다 */
+function v6VoiceActive(now, fr) {
+  if (S.mode !== 'live' || !S.live.active) {
+    V6.on = true;
+    V6.rest = 0;
+    V6.instRms = 0;
+    return true;
+  }
+  const L = S.live;
+  const rms = v6InputRms();
+  V6.instRms = rms;
+  V6.instDb = 20 * Math.log10(Math.max(1e-7, rms));
+  const gate = Math.max(0.0045, (L.noiseFloor || 0.002) * (L.gateMul || 2.4)) * 1.12;
+  const loud = rms > Math.max(gate, V6.gateRms) && V6.instDb > V6.gateDb;
+  const voiced = !!(fr && fr.f0 > 0 && fr.voiced && fr.conf >= 0.42);
+  const speaking = loud || voiced;
+  if (speaking) V6.lastAt = now;
+  V6.on = speaking || (V6.lastAt > 0 && now - V6.lastAt < V6.releaseMs);
+  return V6.on;
+}
+
+/* 정착 시간: 소리가 시작되면 30ms 안에 닫히고, 끊기면 70ms 안에 V자로 */
+function v6Settle(active, dt) {
+  if (active) V6.rest = Math.max(0, V6.rest - dt / 0.03);
+  else V6.rest = Math.min(1, V6.rest + dt / 0.07);
+}
+
+/* 실시간 CT/TA·접촉·누출 상태를 성대뷰가 쓰는 형태로 모은다 */
+function v6FoldState() {
+  const L = S.live;
+  const s = L.v5s;
+  const fresh = !!(s && v5Fresh() && S.mode === 'live');
+  V6.fresh = fresh;
+  if (fresh) {
+    V6.ct = s.ct;
+    V6.ta = s.ta;
+    V6.cq = s.cq;
+    V6.contact = s.contact;
+    V6.h1h2 = s.h == null ? null : s.h;
+    V6.leak = s.cq < 38 || (V6.h1h2 != null && V6.h1h2 > 11);
+    V6.press = !V6.leak && s.cq > 68;
+  } else {
+    V6.leak = false;
+    V6.press = false;
+  }
+  return {
+    ct: V6.ct, ta: V6.ta, cq: V6.cq, contact: V6.contact,
+    leak: V6.leak, press: V6.press, fresh,
+  };
+}
+
+/* 음정-두께 궤적 (마지막 90초) */
+function v6TrailPush(now, f0, ta) {
+  if (!(f0 > 0) || ta == null || !isFinite(ta)) return;
+  if (now - V6.trailAt < 120) return;
+  V6.trailAt = now;
+  V6.trail.push({ t: now, midi: freqToMidi(f0), ta: clamp(ta, 0, 100), f0 });
+  if (V6.trail.length > 900) V6.trail.shift();
+  while (V6.trail.length && now - V6.trail[0].t > 90000) V6.trail.shift();
+}
+
+/* 음정별 평균 두께 + 1~2반음 사이 18%p 급락 = 전환/브레이크 */
+function v6NoteStats(now) {
+  if (now - V6.notesAt < 400) return;
+  V6.notesAt = now;
+  const acc = new Map();
+  for (const p of V6.trail) {
+    const m = Math.round(p.midi);
+    const e = acc.get(m) || { sum: 0, n: 0 };
+    e.sum += p.ta; e.n++;
+    acc.set(m, e);
+  }
+  const notes = [];
+  for (const [m, e] of acc) if (e.n >= 2) notes.push({ midi: m, ta: e.sum / e.n, n: e.n });
+  notes.sort((a, b) => a.midi - b.midi);
+  V6.notes = notes;
+  const breaks = [];
+  for (let i = 1; i < notes.length; i++) {
+    const a = notes[i - 1], b = notes[i];
+    if (b.midi - a.midi <= 2 && a.ta - b.ta >= 18) {
+      breaks.push({ midi: b.midi, drop: a.ta - b.ta });
+    }
+  }
+  V6.breaks = breaks;
+}
+
+function v6NoteName(midi) {
+  const n = noteInfo(midiToFreq(midi));
+  return n ? n.label : '';
+}
+
+function drawPitchThick(g, W, H) {
+  g.clearRect(0, 0, W, H);
+  const bg = g.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#07141d');
+  bg.addColorStop(1, '#040c12');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, W, H);
+  const x0 = 24, x1 = W - 7, y0 = 9, y1 = H - 12;
+  g.font = '600 7.5px Pretendard, system-ui, sans-serif';
+  g.textAlign = 'right';
+  for (const v of [0, 50, 100]) {
+    const y = lerp(y1, y0, v / 100);
+    g.strokeStyle = v === 50 ? 'rgba(150,200,215,0.16)' : 'rgba(150,200,215,0.08)';
+    g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x0, y); g.lineTo(x1, y); g.stroke();
+    g.fillStyle = 'rgba(150,200,215,0.55)';
+    g.fillText(v + '%', x0 - 3, y + 2.6);
+  }
+  g.fillStyle = 'rgba(150,200,215,0.40)';
+  g.textAlign = 'right';
+  g.fillText('TA 두께 %', x1, y0 - 2);
+  const notes = V6.notes;
+  if (!notes.length) {
+    g.fillStyle = 'rgba(160,205,220,0.5)';
+    g.textAlign = 'center';
+    g.font = '600 9px Pretendard, system-ui, sans-serif';
+    g.fillText('음을 올리고 내리며 부르면 두께 궤적이 그려집니다', (x0 + x1) / 2, (y0 + y1) / 2 + 3);
+    return;
+  }
+  let m0 = notes[0].midi, m1 = notes[notes.length - 1].midi;
+  for (const p of V6.trail) { m0 = Math.min(m0, p.midi); m1 = Math.max(m1, p.midi); }
+  m0 = Math.floor(m0) - 1; m1 = Math.ceil(m1) + 1;
+  if (m1 - m0 < 7) { const c = (m0 + m1) / 2; m0 = Math.floor(c - 3.5); m1 = Math.ceil(c + 3.5); }
+  const X = (m) => lerp(x0, x1, clamp((m - m0) / (m1 - m0), 0, 1));
+  const Y = (ta) => lerp(y1, y0, clamp(ta, 0, 100) / 100);
+
+  /* 옥타브 눈금 */
+  g.textAlign = 'center';
+  g.font = '600 7px Pretendard, system-ui, sans-serif';
+  for (let m = Math.ceil(m0 / 12) * 12; m <= m1; m += 12) {
+    const x = X(m);
+    g.strokeStyle = 'rgba(150,200,215,0.07)';
+    g.beginPath(); g.moveTo(x, y0); g.lineTo(x, y1); g.stroke();
+    g.fillStyle = 'rgba(150,200,215,0.45)';
+    g.fillText(v6NoteName(m), x, H - 2.5);
+  }
+
+  /* 실시간 궤적 */
+  g.strokeStyle = 'rgba(94,234,212,0.30)';
+  g.lineWidth = 1;
+  g.beginPath();
+  let started = false;
+  for (const p of V6.trail) {
+    const x = X(p.midi), y = Y(p.ta);
+    if (!started) { g.moveTo(x, y); started = true; } else g.lineTo(x, y);
+  }
+  g.stroke();
+
+  /* 음정별 평균 곡선 */
+  g.strokeStyle = 'rgba(255,214,226,0.85)';
+  g.lineWidth = 1.8;
+  g.beginPath();
+  notes.forEach((p, i) => {
+    const x = X(p.midi), y = Y(p.ta);
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  });
+  g.stroke();
+  for (const p of notes) {
+    const x = X(p.midi), y = Y(p.ta);
+    g.fillStyle = '#5eead4';
+    g.beginPath(); g.arc(x, y, 2.2, 0, TAU); g.fill();
+  }
+
+  /* 전환/브레이크 마커 */
+  for (const b of V6.breaks) {
+    const x = X(b.midi);
+    const avg = notes.find((n) => n.midi === b.midi);
+    const y = avg ? Y(avg.ta) : y1;
+    g.save();
+    g.setLineDash([2, 3]);
+    g.strokeStyle = 'rgba(251,191,36,0.75)';
+    g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x, y0); g.lineTo(x, y1); g.stroke();
+    g.restore();
+    g.fillStyle = '#fbbf24';
+    g.font = '700 8px Pretendard, system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.fillText('⚡' + v6NoteName(b.midi), x, Math.max(y0 + 7, y - 6));
+  }
+
+  /* 지금 부르는 음정 */
+  const last = V6.trail[V6.trail.length - 1];
+  if (last && V6.on) {
+    const x = X(last.midi), y = Y(last.ta);
+    g.strokeStyle = 'rgba(255,255,255,0.9)';
+    g.lineWidth = 1.4;
+    g.beginPath(); g.arc(x, y, 4.4, 0, TAU); g.stroke();
+    g.fillStyle = '#ffffff';
+    g.beginPath(); g.arc(x, y, 2.2, 0, TAU); g.fill();
+    g.font = '800 8px Pretendard, system-ui, sans-serif';
+    g.textAlign = x > (x0 + x1) / 2 ? 'right' : 'left';
+    g.fillStyle = 'rgba(255,255,255,0.92)';
+    g.fillText(v6NoteName(last.midi) + ' · ' + Math.round(last.ta) + '%', x + (x > (x0 + x1) / 2 ? -7 : 7), y - 5);
+  }
+}
+
+
+/* 8~9Hz로 갱신되는 v6 배지 — 상태 요약·누출/과압·전환 지점 */
+function v6Paint(now) {
+  const wait = $('v6Wait');
+  if (wait) wait.hidden = !(V6.rest > 0.45 && S.mode !== 'sim');
+
+  const phys = $('v6Phys');
+  if (phys) {
+    let t = '성대 상태 —';
+    if (!V6.on && S.mode === 'live') t = '호흡 대기';
+    else if (V6.ct != null) {
+      t = V6.ct <= 35 ? '짧고 두꺼움 (TA 우세)'
+        : V6.ct >= 68 ? '길고 얇음 (CT 신전)'
+          : '균형 믹스';
+    } else if (S.mode === 'sim') {
+      t = '데모 발성';
+    }
+    if (phys.textContent !== t) phys.textContent = t;
+  }
+
+  const flow = $('v6Flow');
+  const sub = $('v6FlowSub');
+  if (flow) {
+    let cls = 'idle', label = '측정 대기', msg = '소리를 내면 성문 틈·과압을 봅니다';
+    if (V6.fresh && V6.leak) {
+      cls = 'leak'; label = '바람 누출';
+      msg = '성문 뒤 틈으로 공기가 샙니다 · 접촉을 조금 더 모아 보세요';
+    } else if (V6.fresh && V6.press) {
+      cls = 'press'; label = '과압 접촉';
+      msg = '성대가 세게 맞물려 눌립니다 · 호흡 압력을 조금 풀어 보세요';
+    } else if (V6.fresh) {
+      cls = 'balanced'; label = '균형 접촉';
+      msg = '맑은 점막파 · 청록 접촉선 · 성문 틈 없음';
+    } else if (V6.on && S.mode === 'live') {
+      cls = 'waiting'; label = '발성 감지'; msg = '접촉률을 계산하는 중입니다';
+    }
+    if (flow.className !== 'v6-flow ' + cls) flow.className = 'v6-flow ' + cls;
+    if (flow.textContent !== label) flow.textContent = label;
+    if (sub && sub.textContent !== msg) sub.textContent = msg;
+  }
+
+  const brk = $('v6Break');
+  if (brk) {
+    const names = V6.breaks.map((b) => v6NoteName(b.midi));
+    const t = names.length ? '⚡ ' + names.slice(0, 3).join(' · ') + ' 전환' : '전환 지점 없음';
+    if (brk.textContent !== t) brk.textContent = t;
+    brk.classList.toggle('break', names.length > 0);
+  }
+  v6FocusDrillPaint();
+}
 
 /* ---------------- HUD ---------------- */
 let hudTimer = 0;
@@ -5953,10 +6451,19 @@ function updateHud() {
     $('hudCents').textContent = (ni.cents >= 0 ? '+' : '') + ni.cents + '¢';
     $('hudHz').textContent = S.dispF0.toFixed(1) + ' Hz';
     S.lastF0 = anyF0;
+    /* v6 집중 모드 핵심 타일 */
+    txt('coreNote', ni.label + ' ' + (ni.cents >= 0 ? '+' : '') + ni.cents + '¢');
+    txt('coreNoteSub', S.dispF0.toFixed(1) + ' Hz · ' + REG_KR[frameRegister(fr, S.mode, S.sim)]);
+    const cb = $('coreNoteBar');
+    if (cb) cb.style.width = clamp((ni.cents + 50), 0, 100).toFixed(0) + '%';
   } else {
     $('hudNote').textContent = '—';
     $('hudCents').textContent = '';
     $('hudHz').textContent = '무성 구간';
+    txt('coreNote', '—');
+    txt('coreNoteSub', S.mode === 'live' ? '소리를 내면 표시' : '마이크를 켜면 표시');
+    const cb = $('coreNoteBar');
+    if (cb) cb.style.width = '0%';
   }
   const an = S.analysis;
   $('hudReg').textContent = REG_KR[frameRegister(fr, S.mode, S.sim)];
@@ -6051,31 +6558,47 @@ function loopFrame(now) {
   const norm = clamp(Math.log2(f0vis / 80) / 4.6, 0, 1);
   const appHz = 2.2 + 2.6 * norm;
   S.animT = S.animT % 1000;
-  S.gPhase = (S.gPhase || 0) + dt * appHz;
+  /* v6 — 음성이 들어올 때만 진동하고, 무음이면 V자 호흡 대기로 정착한다 */
+  const v6act = v6VoiceActive(now, fr);
+  v6Settle(v6act, dt);
+  if (v6act) S.gPhase = (S.gPhase || 0) + dt * appHz;
 
   const level = fr ? clamp((20 * Math.log10(Math.max(1e-5, fr.level)) + 44) / 36, 0.2, 1) : 0.35;
 
-  /* glottis */
+  /* v6 성대뷰 — 성문(위) + 단면(옆)을 같은 카드에서 함께 그린다 */
+  const v6st = v6FoldState();
   const gcv = $('glottisCanvas');
-  const gsz = fitCanvas(gcv);
-  const v5now = S.live.v5s;
-  drawGlottis(gcv.getContext('2d'), gsz.w, gsz.h, {
-    phase: S.gPhase, t: S.animT, reg: regKey, level, f0: f0vis,
-    stretch: ev.stretch == null ? 0.3 : ev.stretch, add: ev.add.add,
-    ct: v5now ? v5now.ct : null, ta: v5now ? v5now.ta : null, contact: v5now ? v5now.contact : null,
-  });
+  if (gcv && gcv.offsetWidth > 0) {
+    const gsz = fitCanvas(gcv);
+    drawGlottis(gcv.getContext('2d'), gsz.w, gsz.h, {
+      phase: S.gPhase, t: S.animT, reg: regKey, level, f0: f0vis,
+      stretch: ev.stretch == null ? 0.3 : ev.stretch, add: ev.add.add,
+      ct: v6st.ct, ta: v6st.ta, contact: v6st.contact, rest: V6.rest,
+      leak: v6st.leak, press: v6st.press,
+    });
+  }
   const oq = clamp(reg.oq * (1.14 - 0.32 * ev.add.add), 0.3, 0.97);
   const p = S.gPhase % 1;
   const open01 = p < oq ? 0.5 * (1 - Math.cos((Math.PI * p) / oq)) : 0.5 * (1 + Math.cos((Math.PI * (p - oq)) / (1 - oq)));
+  const openShow = lerp(open01, 1, V6.rest);
 
-  /* v5 성대 단면(CT/TA) */
+  /* v6 성대 단면(CT/TA) */
   const fscv = $('foldSideCanvas');
-  if (fscv) {
+  if (fscv && fscv.offsetWidth > 0) {
     const fsz = fitCanvas(fscv);
     drawFoldSide(fscv.getContext('2d'), fsz.w, fsz.h, {
-      ct: v5now ? v5now.ct : 35, ta: v5now ? v5now.ta : 65,
-      contact: v5now ? v5now.contact : 45, phase: S.gPhase, open: open01,
+      ct: v6st.ct == null ? 10 + 60 * clamp(ev.stretch == null ? 0.3 : ev.stretch, 0, 1) : v6st.ct,
+      ta: v6st.ta, contact: v6st.contact == null ? 45 : v6st.contact,
+      phase: S.gPhase, open: openShow, rest: V6.rest, t: S.animT,
+      leak: v6st.leak, press: v6st.press,
     });
+  }
+
+  /* v6 음정-두께 곡선 */
+  const ptcv = $('pitchThickCanvas');
+  if (ptcv && ptcv.offsetWidth > 0) {
+    const psz = fitCanvas(ptcv);
+    drawPitchThick(ptcv.getContext('2d'), psz.w, psz.h);
   }
 
   /* sagittal */
@@ -6084,7 +6607,7 @@ function loopFrame(now) {
   const shapeV = { ...VOWELS.a, ...S.shape };
   drawSagittal(scv.getContext('2d'), ssz.w, ssz.h, {
     t: S.animT, phase: S.gPhase, level,
-    vowel: shapeV, nasal: isSim && S.sim.nasal, open: open01, eval: ev, tongue: ev.tongue,
+    vowel: shapeV, nasal: isSim && S.sim.nasal, open: openShow, eval: ev, tongue: ev.tongue,
   });
 
   drawTimeline();
@@ -6106,9 +6629,13 @@ function loopFrame(now) {
     if (isLabOpen()) drawTrainer();
     $('glOpen').textContent = Math.round(oq * 100) + '%';
     $('glHz').textContent = fmtHz(f0vis);
-    $('glWave').textContent = open01 > 0.05 ? (level > 0.55 ? '강함' : '보통') : '접촉';
-    $('glBadgeSlow').textContent = '슬로모션 ×' + Math.round(f0vis / appHz);
-    $('glTag').textContent = 'STROBE · ' + appHz.toFixed(1) + ' Hz';
+    $('glWave').textContent = V6.rest > 0.5 ? '대기' : (open01 > 0.05 ? (level > 0.55 ? '강함' : '보통') : '접촉');
+    $('glBadgeSlow').textContent = V6.rest > 0.5 ? '대기 · 무음' : '슬로모션 ×' + Math.round(f0vis / appHz);
+    $('glTag').textContent = V6.rest > 0.5 ? '호흡 대기 · 무음' : 'STROBE · ' + appHz.toFixed(1) + ' Hz';
+    /* v6 — 음정-두께 궤적·전환 지점·성대 상태 배지 */
+    if (S.mode === 'live' && V6.on && fr && fr.f0 > 0) v6TrailPush(now, fr.f0, V6.ta);
+    v6NoteStats(now);
+    v6Paint(now);
     const fr2 = frameAt(S.playhead);
     $('vowelBadge').textContent = isSim
       ? '설정 [' + VOWELS[S.sim.vowel].sym + '] · 측정 F1·F2'
@@ -8483,7 +9010,7 @@ function updateStudio(ev) {
 }
 
 /* ---------- 5. 버전 · 업데이트 ---------- */
-const VER = { web: '5.5.0', apk: '', latest: null, busy: false };
+const VER = { web: '6.0.0', apk: '', latest: null, busy: false };
 
 function verParts(v) {
   return String(v || '0').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
@@ -11800,6 +12327,58 @@ function st55Boot() {
 }
 
 /* ---------------- boot ---------------- */
+
+/* ============================================================
+   v6.0 — 초단순 연습 집중 모드 (기본 화면)
+   ============================================================ */
+const FOCUS_KEY = 'vtl.focus.v1';
+const FOC = { on: true };
+
+function focusApply(on, persist) {
+  FOC.on = !!on;
+  document.body.classList.toggle('focus', FOC.on);
+  const b = $('btnFocus');
+  if (b) {
+    b.setAttribute('aria-pressed', FOC.on ? 'true' : 'false');
+    const label = b.querySelector('span:not(.fb-ic)');
+    if (label) label.textContent = FOC.on ? '집중 모드' : '전체 스튜디오';
+    const ic = $('focusIcon');
+    if (ic) ic.textContent = FOC.on ? '🎯' : '🎛️';
+    b.title = FOC.on
+      ? '지금은 집중 모드예요 — 눌러서 전체 스튜디오로'
+      : '지금은 전체 스튜디오예요 — 눌러서 집중 모드로';
+    b.classList.toggle('is-focus', FOC.on);
+  }
+  if (persist !== false) {
+    try { localStorage.setItem(FOCUS_KEY, FOC.on ? '1' : '0'); } catch (e) { /* ignore */ }
+  }
+  /* 레이아웃이 바뀌면 캔버스 크기가 달라진다 — 다음 프레임에서 다시 맞춘다 */
+  requestAnimationFrame(() => {
+    try { drawVowelChart(); drawRange(); drawTimeline(); } catch (e) { /* ignore */ }
+  });
+}
+
+function focusBoot() {
+  let v = null;
+  try { v = localStorage.getItem(FOCUS_KEY); } catch (e) { v = null; }
+  focusApply(v === null ? true : v === '1', false);   /* 첫 진입 기본값 = 집중 모드 */
+  const b = $('btnFocus');
+  if (b) b.addEventListener('click', () => focusApply(!FOC.on));
+  const fd = $('focusDrillBtn');
+  if (fd) fd.addEventListener('click', () => {
+    if (DRILL.on) { v5DrillStop(); return; }
+    const first = (DRILL.lastItems || []).find((x) => x.goal);
+    if (first) v5DrillStart(first.key);
+    else {
+      focusApply(false);
+      const d = $('foldRx');
+      if (d) { d.open = true; try { d.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { d.scrollIntoView(); } }
+    }
+  });
+  const fs = $('focusDrillStop');
+  if (fs) fs.addEventListener('click', v5DrillStop);
+}
+
 async function boot() {
   loadPrefs();
   loadAlertPref();
@@ -11814,6 +12393,7 @@ async function boot() {
   renderWarmLog();
   attachEvents();
   v5FoldBoot();
+  focusBoot();
   syncTransport();
   setAlertOn(AL.on);
   armAudioUnlock();
@@ -11890,6 +12470,32 @@ async function boot() {
     showSummary: () => { maybeSessionSummary(); return $('sumModal') ? !$('sumModal').hidden : false; },
     vow5: () => ({ on: VOW5.on, buckets: VOW5.buckets ? Object.keys(VOW5.buckets).map((k) => k + ':' + VOW5.buckets[k].length) : [], score: $('v5Score') ? $('v5Score').textContent : '', msg: $('v5Msg') ? $('v5Msg').textContent : '' }),
     sovt: () => ({ phase: SOVT.phase, step: $('sovtStep') ? $('sovtStep').textContent : '', delta: $('sovtDelta') ? $('sovtDelta').textContent : '', a1: SOVT.a1, a2: SOVT.a2 }),
+    v6: () => {
+      const ctV = V6.ct == null ? null : clamp((V6.ct - 6) / 70, 0, 1);
+      return {
+        on: V6.on, rest: +V6.rest.toFixed(3), instDb: +V6.instDb.toFixed(1),
+        ct: V6.ct == null ? null : Math.round(V6.ct),
+        ta: V6.ta == null ? null : Math.round(V6.ta),
+        cq: V6.cq == null ? null : Math.round(V6.cq),
+        leak: V6.leak, press: V6.press, fresh: V6.fresh,
+        lenPct: ctV == null ? null : Math.round((0.58 + 0.37 * ctV) * 100),
+        thickPct: ctV == null ? null : Math.round((1 - ctV) * 100),
+        phase: +(S.gPhase % 1).toFixed(4),
+        mode: S.mode,
+        trail: V6.trail.length, notes: V6.notes.length,
+        breaks: V6.breaks.map((b) => v6NoteName(b.midi)),
+      };
+    },
+    v6Feed: (pts) => {
+      for (const q of (pts || [])) {
+        V6.trail.push({ t: performance.now(), midi: q.midi, ta: q.ta, f0: midiToFreq(q.midi) });
+      }
+      V6.notesAt = 0;
+      v6NoteStats(performance.now());
+      return { notes: V6.notes.length, breaks: V6.breaks.map((b) => v6NoteName(b.midi)) };
+    },
+    focus: () => ({ on: FOC.on }),
+    setFocus: (on) => { focusApply(on); return FOC.on; },
     v5: () => {
       const L = S.live;
       const s = L.v5s;
