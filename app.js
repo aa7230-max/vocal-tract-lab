@@ -9293,11 +9293,13 @@ function camMouthTarget() {
     }
   } catch (e) { /* ignore */ }
   const jaw = (VOWELS[key] || VOWELS.a).jaw;
-  /* v7 — 표준별 목표: 성악은 세로를 넓게, 벨팅은 비슷하게, 마크툽 믹스는
-     고음에서도 입을 더 벌리지 않도록 중간~좁게 잡는다. */
-  if (S.style === 'marktube') return clamp(0.09 + 0.33 * jaw, 0.14, 0.50);
-  if (S.style === 'belting') return clamp(0.10 + 0.42 * jaw + 0.04, 0.16, 0.72);
-  return clamp(0.10 + 0.42 * jaw + 0.02, 0.16, 0.72);
+  /* v7 — 표준별 목표는 그 표준의 '적정 구간' 한가운데. 모음이 좁을수록([이]/[우])
+     세로 목표도 함께 줄여, 영상 위 점선 목표와 아래 밴드 판정이 서로 어긋나지 않게 한다. */
+  const conf = v7StdConf();
+  const band = conf.band(0.3);
+  const mid = (band.lo + band.hi) / 2;
+  const vf = clamp(0.62 + 0.42 * jaw, 0.70, 1.02);
+  return clamp(mid * vf, 0.14, 0.72);
 }
 
 /* 랜드마크 오버레이 — 영상과 녹화 합성에서 같이 쓴다.
