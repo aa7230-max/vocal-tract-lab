@@ -3920,3 +3920,60 @@ body.has-pos-top .topbar { top: 32px; }
 /* ---------- 7) 오선지 8vb 안내 ---------- */
 .staff-oct { font-size: 9.5px; font-weight: 700; color: var(--ink-3); margin: 2px 0 0; }
 .staff-oct b { color: var(--accent-2); font-weight: 800; }
+
+/* ============================================================
+   v6.3.1 — 화면 전환(탭) · 버튼 한 줄 가독성 · 오선지 접기
+   ============================================================ */
+
+/* 한글은 단어 중간에서 끊지 않는다 — 버튼·칩·탭·링크 전부 */
+button, .btn, .chip, .pchip, .pb-quickbtn, .pb-quickbtn span, .staff-chip, .staff-mini,
+.mini-btn, .link-btn, .seg button, .chat-chips button, .chat-row button,
+.coach-actions .btn, .upd-btn, .mic-hero { word-break: keep-all; overflow-wrap: normal; }
+.pb-quickbtn, .staff-chip, .pchip, .mini-btn, .link-btn, .chat-row button { white-space: nowrap; }
+
+/* --- 화면 전환 바: 토글이 아니라 탭 --- */
+.pb-chips {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  overflow: visible !important;
+  padding-bottom: 0;
+}
+@media (max-width: 349px) { .pb-chips { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 640px) { .pb-chips { grid-template-columns: repeat(7, minmax(0, 1fr)); } }
+.pchip {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 0; padding: 0 7px;
+  font-size: clamp(9.5px, 2.8vw, 11px); letter-spacing: -.02em;
+}
+.pchip.is-on { box-shadow: 0 5px 14px -9px color-mix(in srgb, var(--accent) 80%, transparent); }
+.pchip[aria-current="true"] { outline: 2px solid color-mix(in srgb, var(--accent) 34%, transparent); outline-offset: 1px; }
+.pb-quickbtn.is-on { font-weight: 800; }
+
+/* --- 탭 모드: 한 번에 한 칸만, 한 열로 --- */
+body.tab-mode .panel-deck { grid-template-columns: minmax(0, 1fr); }
+body.tab-mode .panel.is-tab-active { animation: tabIn .18s ease-out; }
+@keyframes tabIn { from { opacity: .4; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { body.tab-mode .panel.is-tab-active { animation: none; } }
+
+/* --- 코치 액션 버튼: 라벨은 한 줄, 세 칸 균등 --- */
+.coach-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.coach-actions .btn.small-btn {
+  min-width: 0; padding: 9px 5px;
+  font-size: clamp(10px, 2.7vw, 12px);
+  white-space: nowrap;
+  letter-spacing: -.03em;
+}
+
+/* --- 오선지 접기 --- */
+.staff-fold { margin-left: 2px; }
+.staff-card.is-folded .staff-body,
+.staff-card.is-folded .staff-oct,
+.staff-card.is-folded .staff-memo,
+.staff-card.is-folded .staff-memo-row { display: none; }
+.staff-card.is-folded { padding-bottom: 8px; }
+.staff-card.is-folded #staffCanvas { height: 0; }

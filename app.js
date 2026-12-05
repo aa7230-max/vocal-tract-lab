@@ -9472,7 +9472,7 @@ function updateStudio(ev) {
 }
 
 /* ---------- 5. 버전 · 업데이트 ---------- */
-const VER = { web: '6.3.0', apk: '', latest: null, busy: false };
+const VER = { web: '6.3.1', apk: '', latest: null, busy: false };
 
 function verParts(v) {
   return String(v || '0').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
@@ -14486,15 +14486,17 @@ function st55Boot() {
    v6.0 — 초단순 연습 집중 모드 (기본 화면)
    ============================================================ */
 /* ============================================================
-   v6.1 — 칸 선택 · 칸 작업실 (숨김 없는 모듈식 UI)
-   v6.0.1의 집중 모드는 패널을 통째로 숨겼다. 이제는 상단 칸 바에서
-   원하는 칸만 켜고 끄며, 첫 진입에는 핵심 5칸이 모두 켜져 있다.
+   v6.1 — 칸 작업실 (숨김 없는 모듈식 UI)
+   v6.3.1 — 화면 전환(탭): 한 번에 한 칸만 열어 세로 스크롤을 없앤다.
+   칸 바는 토글이 아니라 탭이 되었다 — 누르면 그 화면만 보이고
+   그 화면 맨 위로 이동한다. ‘모두 펼치기’에서만 일곱 칸이 세로로 펼쳐진다.
    기존 카드는 칸 안으로 옮겨 붙이기만 한다(리스너·캔버스 그대로 유지).
    ============================================================ */
-const PANELS_KEY = 'vtl.panels.v1';
-const PANEL_IDS = ['glottis', 'core', 'mouth', 'passaggio', 'trill', 'tools'];
-const PANEL_CORE = ['glottis', 'core', 'mouth', 'passaggio', 'trill'];
-const PANEL = { on: {}, lastF0: 0, drawAt: 0 };
+const PANELS_KEY = 'vtl.panels.v1';        /* v6.1 이전 저장값(마이그레이션용) */
+const TABS_KEY = 'vtl.tabs.v1';
+const PANEL_IDS = ['glottis', 'core', 'mouth', 'passaggio', 'trill', 'tools', 'coach'];
+const PANEL_CORE = ['glottis', 'core', 'mouth', 'passaggio', 'trill'];   /* v6.1 디버그 호환 */
+const PANEL = { on: {}, tab: 'glottis', all: false, lastF0: 0, drawAt: 0 };
 
 /* [칸, 옮길 요소 id, 이 요소 앞에 넣기(없으면 칸 끝)] */
 const PANEL_MOVE = [
@@ -14510,7 +14512,7 @@ const PANEL_MOVE = [
   ['tools', 'camCard', null],
   ['tools', 'recPanel', null],
   ['tools', 'pianoPanel', null],
-  ['tools', 'coachCard', null],
+  ['coach', 'coachCard', null],
   ['tools', 'timelineCard', null],
 ];
 
@@ -14535,62 +14537,112 @@ function panelMoveAll() {
     if (b && b.parentElement === slot) slot.insertBefore(el, b);
     else slot.appendChild(el);
   }
+  /* v6.3.1 — 안으로 다 옮겨 빈 접이 상자는 감춘다(빈 ‘스펙트럼·빠사지오 지도’ 등) */
+  for (const d of document.querySelectorAll('.v5stack > details')) {
+    d.hidden = !d.querySelector('.card');
+  }
 }
 
 function panelLoad() {
   try {
-    const raw = localStorage.getItem(PANELS_KEY);
+    const raw = localStorage.getItem(TABS_KEY);
     if (raw) {
-      const a = JSON.parse(raw);
+      const o = JSON.parse(raw);
+      if (o && typeof o === 'object') {
+        if (PANEL_IDS.indexOf(o.tab) >= 0) PANEL.tab = o.tab;
+        PANEL.all = !!o.all;
+        return;
+      }
+    }
+    /* v6.1의 ‘켜 둔 칸’ 저장값은 탭 하나(+전체)로 옮긴다 */
+    const old = localStorage.getItem(PANELS_KEY);
+    if (old) {
+      const a = JSON.parse(old);
       if (Array.isArray(a)) {
-        const on = PANEL_IDS.filter((id) => a.indexOf(id) >= 0);
-        /* 저장값이 비어 있어도 사용자가 일부러 다 껐을 수 있다 — 그대로 존중 */
-        return on;
+        const first = PANEL_IDS.filter((id) => a.indexOf(id) >= 0)[0];
+        if (first) PANEL.tab = first;
+        PANEL.all = a.length >= PANEL_IDS.length;
       }
     }
   } catch (e) { /* storage unavailable */ }
-  return PANEL_CORE.slice();   /* 첫 진입 = 핵심 5칸 */
+  if (PANEL_IDS.indexOf(PANEL.tab) < 0) PANEL.tab = PANEL_IDS[0];
 }
 
 function panelSave() {
-  try { localStorage.setItem(PANELS_KEY, JSON.stringify(PANEL_IDS.filter((id) => PANEL.on[id]))); } catch (e) { /* ignore */ }
+  try { localStorage.setItem(TABS_KEY, JSON.stringify({ tab: PANEL.tab, all: !!PANEL.all, v: '6.3.1' })); } catch (e) { /* ignore */ }
 }
 
-function panelCount() {
-  return PANEL_IDS.filter((id) => PANEL.on[id]).length;
-}
+function panelCount() { return PANEL.all ? PANEL_IDS.length : 1; }
+
+function panelEl(id) { return document.querySelector('.panel[data-panel="' + id + '"]'); }
+function panelChip(id) { return document.querySelector('.pchip[data-panel="' + id + '"]'); }
 
 function panelApply(persist) {
+  const all = !!PANEL.all;
   for (const id of PANEL_IDS) {
-    const on = !!PANEL.on[id];
-    const p = document.querySelector('.panel[data-panel="' + id + '"]');
-    if (p) p.hidden = !on;
-    const chip = document.querySelector('.pchip[data-panel="' + id + '"]');
+    const on = all || id === PANEL.tab;
+    PANEL.on[id] = on;
+    const p = panelEl(id);
+    if (p) {
+      p.hidden = !on;
+      p.classList.toggle('is-tab-active', !all && id === PANEL.tab);
+    }
+    const chip = panelChip(id);
     if (chip) {
       chip.classList.toggle('is-on', on);
       chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (!all && id === PANEL.tab) chip.setAttribute('aria-current', 'true');
+      else chip.removeAttribute('aria-current');
     }
   }
-  const n = panelCount();
-  const coreOn = PANEL_CORE.every((id) => PANEL.on[id]);
+  document.body.classList.toggle('tab-mode', !all);
+  document.body.classList.toggle('all-panels', all);
   const hint = $('pbHint');
   if (hint) {
-    hint.textContent = n === PANEL_IDS.length
-      ? '6칸 모두 펼침 · 칩을 눌러 끄고 켜기 · 선택은 이 기기에 기억됩니다'
-      : coreOn && n === PANEL_CORE.length
-        ? '핵심 5칸이 모두 켜져 있어요 · 칩을 눌러 끄고 켜면 됩니다 · 선택은 이 기기에 기억됩니다'
-        : '켜진 칸 ' + n + '/6 · ‘모두 펼치기’로 한 번에 볼 수 있어요';
+    hint.textContent = all
+      ? '7칸 모두 펼침 · 탭을 누르면 그 화면으로 이동 · 선택은 이 기기에 기억됩니다'
+      : '탭을 누르면 그 화면만 열립니다 · ‘모두 펼치기’는 7칸을 한 번에';
   }
-  const bc = $('pbCore'), ba = $('pbAll');
-  if (bc) bc.classList.toggle('is-on', coreOn && n === PANEL_CORE.length);
-  if (ba) ba.classList.toggle('is-on', n === PANEL_IDS.length);
-  if (persist !== false) panelSave();
+  const bo = $('pbOne'), ba = $('pbAll');
+  if (bo) bo.classList.toggle('is-on', !all);
+  if (ba) ba.classList.toggle('is-on', all);
   panelRedraw();
+  if (persist !== false) panelSave();
+}
+
+/* 탭을 누르면 그 화면 맨 위로 — 상단 고정 바에 가리지 않게 띄운다.
+   화면 전환이라 미끄러지는 애니메이션 없이 바로 옮긴다(긴 칸에서도 즉시). */
+function panelScrollTop() {
+  const deck = $('panelDeck'), bar = $('topbar');
+  if (!deck) return;
+  if (window.scrollY < 160) document.body.classList.add('is-scrolled');
+  const h = bar ? bar.getBoundingClientRect().height : 0;
+  const y = Math.max(0, Math.round(window.scrollY + deck.getBoundingClientRect().top - h - 6));
+  if (Math.abs(y - window.scrollY) > 3) window.scrollTo({ top: y });
+  if (window.scrollY <= 120) document.body.classList.remove('is-scrolled');
+}
+
+function panelSelect(id, opts) {
+  if (PANEL_IDS.indexOf(id) < 0) return;
+  PANEL.tab = id;
+  PANEL.all = false;
+  panelApply();
+  if (!opts || opts.scroll !== false) panelScrollTop();
+}
+
+function panelAll(on) {
+  PANEL.all = !!on;
+  panelApply();
+  if (PANEL.all) panelScrollTop();
 }
 
 function panelSet(id, on) {
   if (PANEL_IDS.indexOf(id) < 0) return;
-  PANEL.on[id] = !!on;
+  if (on) { PANEL.tab = id; PANEL.all = false; }
+  else {
+    PANEL.all = false;
+    if (PANEL.tab === id) PANEL.tab = PANEL_IDS.filter((k) => k !== id)[0];
+  }
   panelApply();
 }
 
@@ -14605,20 +14657,14 @@ function panelBoot() {
   panelMoveAll();
   document.body.classList.add('panel-mode');
   PANEL.on = {};
-  for (const id of panelLoad()) PANEL.on[id] = true;
+  panelLoad();
   for (const c of document.querySelectorAll('.pchip[data-panel]')) {
-    c.addEventListener('click', () => panelSet(c.dataset.panel, !PANEL.on[c.dataset.panel]));
+    c.addEventListener('click', () => panelSelect(c.dataset.panel));
   }
-  const bc = $('pbCore');
-  if (bc) bc.addEventListener('click', () => {
-    for (const id of PANEL_IDS) PANEL.on[id] = PANEL_CORE.indexOf(id) >= 0;
-    panelApply();
-  });
+  const bo = $('pbOne');
+  if (bo) bo.addEventListener('click', () => panelSelect(PANEL.tab));
   const ba = $('pbAll');
-  if (ba) ba.addEventListener('click', () => {
-    for (const id of PANEL_IDS) PANEL.on[id] = true;
-    panelApply();
-  });
+  if (ba) ba.addEventListener('click', () => panelAll(!PANEL.all));
   panelApply(false);
   /* 3초 드릴 버튼(이제 항상 보임) */
   const fd = $('focusDrillBtn');
@@ -14645,6 +14691,27 @@ function panelBoot() {
 }
 
 function focusBoot() { panelBoot(); }   /* boot()가 부르는 기존 이름 유지 */
+
+/* ============================================================
+   v6.3.1 — 오선지 접기 (작업 칸을 볼 때 세로 공간 아끼기)
+   접으면 머리줄과 지금 음 한 줄만 남는다. 상태는 이 기기에 기억.
+   ============================================================ */
+const STAFF_FOLD_KEY = 'vtl.staffFold.v1';
+function staffFoldBoot() {
+  const btn = $('staffFoldBtn'), card = $('staffCard');
+  if (!btn || !card) return;
+  const set = (open, persist) => {
+    card.classList.toggle('is-folded', !open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    btn.textContent = open ? '▾ 접기' : '▸ 펼치기';
+    if (persist !== false) { try { localStorage.setItem(STAFF_FOLD_KEY, open ? '1' : '0'); } catch (e) { /* ignore */ } }
+    try { panelRedraw(); } catch (e) { /* ignore */ }
+  };
+  let open = true;
+  try { if (localStorage.getItem(STAFF_FOLD_KEY) === '0') open = false; } catch (e) { /* ignore */ }
+  set(open, false);
+  btn.addEventListener('click', () => set(btn.getAttribute('aria-expanded') !== 'true'));
+}
 
 /* ============================================================
    v6.1 — 립트릴 정밀 분석
@@ -15744,6 +15811,7 @@ async function boot() {
   attachEvents();
   v5FoldBoot();
   focusBoot();
+  staffFoldBoot();
   syncTransport();
   setAlertOn(AL.on);
   armAudioUnlock();
@@ -15759,9 +15827,11 @@ async function boot() {
     panels: () => ({
       ids: PANEL_IDS.slice(),
       core: PANEL_CORE.slice(),
+      tab: PANEL.tab,
+      all: !!PANEL.all,
       on: PANEL_IDS.filter((id) => PANEL.on[id]),
       count: document.querySelectorAll('.panel:not([hidden])').length,
-      chips: Array.from(document.querySelectorAll('.pchip[data-panel]')).map((c) => ({ id: c.dataset.panel, on: c.getAttribute('aria-pressed') === 'true', text: c.textContent.trim() })),
+      chips: Array.from(document.querySelectorAll('.pchip[data-panel]')).map((c) => ({ id: c.dataset.panel, on: c.getAttribute('aria-pressed') === 'true', cur: c.getAttribute('aria-current') === 'true', text: c.textContent.trim() })),
       hint: $('pbHint') ? $('pbHint').textContent : '',
       err: PANEL.err || null,
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -15901,9 +15971,9 @@ async function boot() {
       v6NoteStats(performance.now());
       return { notes: V6.notes.length, breaks: V6.breaks.map((b) => v6NoteName(b.midi)) };
     },
-    focus: () => ({ on: PANEL_CORE.every((id) => PANEL.on[id]) && !PANEL.on.tools, panels: PANEL_IDS.filter((id) => PANEL.on[id]) }),
+    focus: () => ({ on: !!PANEL.all, tab: PANEL.tab, panels: PANEL_IDS.filter((id) => PANEL.on[id]) }),
     setFocus: (on) => {
-      for (const id of PANEL_IDS) PANEL.on[id] = on ? PANEL_CORE.indexOf(id) >= 0 : false;
+      PANEL.all = !!on;
       panelApply();
       return PANEL_IDS.filter((id) => PANEL.on[id]);
     },
