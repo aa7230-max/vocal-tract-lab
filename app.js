@@ -15708,7 +15708,6 @@ function chat63Boot() {
     if (on) {
       const log = $('chatLog');
       if (log) log.scrollTop = log.scrollHeight;
-      if (!isFinite(CAM.on) || !CAM.on) { /* nothing */ }
     }
   };
   btn.addEventListener('click', () => setOpen(box.hidden));
