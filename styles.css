@@ -3621,3 +3621,302 @@ body.is-scrolled .embed-note { display: none; }
   color: var(--ink-3);
 }
 .coach-rep-h[hidden] { display: none; }
+
+/* ============================================================
+   v6.3.0 — 큰 포지션 게이지 · 즉각 반응 · 입/코/두성 3갈래 · 코치 대화
+   ============================================================ */
+
+/* ---------- 1) 화면 최상단 고정 포지션 바 (카메라 켜면 항상) ---------- */
+.pos-top {
+  gap: 8px;
+  padding: calc(5px + env(safe-area-inset-top)) 12px 5px;
+}
+.pos-top b { font-size: 11.5px; font-weight: 800; }
+.pos-top strong {
+  font-size: 18px;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.pos-top span#posTopTxt { font-size: 10.5px; font-weight: 700; }
+.pos-top.near {
+  background: linear-gradient(90deg, rgba(13, 148, 136, .97), rgba(52, 211, 153, .97));
+  box-shadow: 0 8px 22px -12px rgba(52, 211, 153, .95);
+  animation: none;
+}
+.pos-top.warm {
+  background: linear-gradient(90deg, rgba(180, 83, 9, .97), rgba(251, 191, 36, .97));
+  box-shadow: 0 8px 22px -12px rgba(251, 191, 36, .95);
+  animation: none;
+}
+.pos-top.idle { background: linear-gradient(90deg, rgba(51, 65, 85, .96), rgba(100, 116, 139, .96)); animation: none; }
+body.has-pos-top .app { padding-top: 32px; }
+body.has-pos-top .topbar { top: 32px; }
+
+/* ---------- 2) 카메라 뷰 안 큰 포지션 게이지 ---------- */
+.pos-gauge {
+  position: absolute;
+  top: 30px;
+  right: 8px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 12px;
+  background: rgba(3, 12, 20, .68);
+  border: 1px solid rgba(160, 210, 230, .3);
+  box-shadow: 0 6px 18px -12px rgba(0, 0, 0, .9);
+  pointer-events: none;
+  --pc: #38bdf8;
+  --pv: 0;
+}
+.pos-gauge[hidden] { display: none; }
+.pos-gauge .pg-lbl {
+  display: block;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  color: #a9c6d6;
+}
+.pos-gauge .pg-num {
+  display: block;
+  font-size: 25px;
+  font-weight: 900;
+  line-height: 1.02;
+  letter-spacing: -0.03em;
+  color: #f4fbff;
+  font-variant-numeric: tabular-nums;
+}
+.pos-gauge .pg-band {
+  display: block;
+  font-size: 9px;
+  font-weight: 800;
+  color: var(--pc);
+  white-space: nowrap;
+}
+.pos-gauge .pg-ring {
+  width: 34px; height: 34px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: conic-gradient(var(--pc) calc(var(--pv) * 1%), rgba(255, 255, 255, .16) 0);
+  transition: background .18s linear;
+}
+.pos-gauge .pg-ring i {
+  width: 24px; height: 24px;
+  border-radius: 50%;
+  background: rgba(4, 13, 20, .92);
+}
+.pos-gauge.warm { --pc: #fbbf24; }
+.pos-gauge.near { --pc: #34d399; }
+.pos-gauge.ideal { --pc: #38bdf8; }
+
+/* ---------- 3) 카메라 뷰 아래 큰 포지션 밴드 ---------- */
+.pos-band {
+  margin-top: 7px;
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.pos-band[hidden] { display: none; }
+.pb-score {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding-right: 6px;
+  border-right: 1px solid var(--line);
+  min-width: 0;
+}
+.pb-lbl { font-size: 9.5px; font-weight: 800; letter-spacing: .04em; color: var(--ink-3); }
+.pb-score b {
+  font-size: 27px;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.pb-word { font-size: 9.5px; font-weight: 800; color: var(--ink-3); white-space: nowrap; }
+.pos-band.ideal .pb-score b, .pos-band.ideal .pb-word { color: #0284c7; }
+.pos-band.near .pb-score b, .pos-band.near .pb-word { color: #0d9488; }
+.pos-band.warm .pb-score b, .pos-band.warm .pb-word { color: #b45309; }
+.pb-parts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.pb-part { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pbp-n { font-size: 9px; font-weight: 800; color: var(--ink-3); }
+.pbp-v { font-size: 13px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.pbp-track {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--ink-3) 22%, transparent);
+  overflow: hidden;
+}
+.pbp-track em { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--accent); transition: width .14s linear; }
+.pbp-s {
+  font-size: 8.5px;
+  font-weight: 700;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pb-part.good .pbp-v { color: #0d9488; }
+.pb-part.good .pbp-track em { background: #10b981; }
+.pb-part.warn .pbp-v { color: #b45309; }
+.pb-part.warn .pbp-track em { background: #f59e0b; }
+@media (max-width: 360px) {
+  .pos-band { grid-template-columns: 72px minmax(0, 1fr); }
+  .pb-score b { font-size: 23px; }
+  .pb-parts { gap: 5px; }
+  .pbp-s { display: none; }
+}
+
+/* ---------- 4) 즉각 반응 미터 ---------- */
+.la-react {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed color-mix(in srgb, var(--la) 26%, transparent);
+}
+.la-react[hidden] { display: none; }
+.lar-lbl { flex: none; font-size: 8.5px; font-weight: 800; letter-spacing: .02em; color: var(--ink-3); }
+.lar-txt { flex: none; font-size: 11px; font-weight: 800; color: var(--ink-2); white-space: nowrap; }
+.lar-track {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 36px;
+  height: 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--ink-3) 20%, transparent);
+  overflow: hidden;
+}
+.lar-track i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--accent); transition: width .14s linear; }
+.lar-track em {
+  position: absolute;
+  top: 0; bottom: 0;
+  left: 78%;
+  width: 2px;
+  background: color-mix(in srgb, var(--ink) 42%, transparent);
+}
+.lar-delta { flex: none; font-size: 10px; font-weight: 800; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.la-react.up .lar-txt { color: #0f766e; }
+.la-react.up .lar-track i { background: #10b981; }
+.la-react.down .lar-txt { color: #b91c1c; }
+.la-react.down .lar-track i { background: #f43f5e; }
+.la-react.hold .lar-txt { color: var(--ink-2); }
+
+/* ---------- 5) 입 · 코 · 두성 3갈래 ---------- */
+.path-bars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 9px;
+}
+.pbar {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 6px 8px 7px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.pbar-n { display: flex; align-items: center; gap: 4px; font-size: 9.5px; font-weight: 800; color: var(--ink-3); white-space: nowrap; }
+.pbar-n i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.pbar-v { font-size: 15px; font-weight: 900; line-height: 1.1; color: var(--ink); font-variant-numeric: tabular-nums; }
+.pbar-track { display: block; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--ink-3) 20%, transparent); overflow: hidden; }
+.pbar-track i { display: block; height: 100%; width: 0; border-radius: 2px; transition: width .16s linear; }
+.pbar.oral .pbar-n i, .pbar.oral .pbar-track i { background: #2dd4bf; }
+.pbar.nasal .pbar-n i, .pbar.nasal .pbar-track i { background: #fb923c; }
+.pbar.head .pbar-n i, .pbar.head .pbar-track i { background: #60a5fa; }
+.pbar.nasal.hi { border-color: color-mix(in srgb, #fb923c 52%, var(--line)); }
+.pbar.nasal.hi .pbar-v { color: #c2410c; }
+.pbar.head.lo .pbar-v { color: var(--ink-3); }
+
+/* ---------- 6) 구름이 코치 대화 ---------- */
+.coach-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.chat-open[aria-expanded="true"] { background: color-mix(in srgb, var(--accent) 16%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 46%, var(--line)); }
+.chat63 {
+  margin-top: 9px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent) 5%, var(--panel));
+}
+.chat63[hidden] { display: none; }
+.chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 1px 2px 1px 1px;
+  overscroll-behavior: contain;
+}
+.msg {
+  max-width: 94%;
+  padding: 7px 9px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.52;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.msg.co { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); color: var(--ink-2); }
+.msg.me { align-self: flex-end; background: color-mix(in srgb, var(--accent) 15%, var(--panel)); border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent); color: var(--ink); }
+.msg .msg-who { display: block; font-size: 8.5px; font-weight: 800; letter-spacing: .04em; color: var(--accent-2); margin-bottom: 2px; }
+.msg .msg-num { display: block; margin-top: 5px; padding-top: 4px; border-top: 1px dashed var(--line); font-size: 10px; line-height: 1.45; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.chat-chips { display: flex; gap: 5px; overflow-x: auto; padding: 8px 0 2px; scrollbar-width: none; }
+.chat-chips::-webkit-scrollbar { display: none; }
+.chat-chips button {
+  flex: none;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  background: var(--panel);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.chat-chips button:active { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+.chat-row { display: flex; gap: 6px; margin-top: 6px; }
+.chat-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12px;
+}
+.chat-row button {
+  flex: none;
+  height: 38px;
+  padding: 0 15px;
+  border-radius: 9px;
+  border: 0;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+}
+.chat-note { margin: 6px 0 0; font-size: 9px; color: var(--ink-3); }
+
+/* ---------- 7) 오선지 8vb 안내 ---------- */
+.staff-oct { font-size: 9.5px; font-weight: 700; color: var(--ink-3); margin: 2px 0 0; }
+.staff-oct b { color: var(--accent-2); font-weight: 800; }
