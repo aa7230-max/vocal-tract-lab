@@ -1760,12 +1760,12 @@ function drawGlottis(g, W, H, st) {
     g.lineTo(-w, yBot);
     g.closePath();
     const cg = g.createLinearGradient(0, yTop, 0, yBot);
-    cg.addColorStop(0, 'rgba(20,80,105,0.55)');
-    cg.addColorStop(1, 'rgba(70,210,240,0.34)');
+    cg.addColorStop(0, 'rgba(4,12,18,0.94)');
+    cg.addColorStop(1, 'rgba(12,44,60,0.88)');
     g.fillStyle = cg;
     g.fill();
-    g.strokeStyle = 'rgba(120,240,255,0.72)';
-    g.lineWidth = 1.2;
+    g.strokeStyle = 'rgba(120,240,255,0.5)';
+    g.lineWidth = 1;
     g.stroke();
     /* 틈으로 새는 공기: 시안 입자 */
     g.globalCompositeOperation = 'lighter';
