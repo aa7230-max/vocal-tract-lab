@@ -13590,7 +13590,9 @@ function coachStartDrill(sec) {
   const key = COACH.drill;
   const info = COACH_DRILLS[key] || COACH_DRILLS.trill;
   coachReportHide();
-  if (sec >= 60 || key === 'narrow') {
+  /* 모음 좁히기는 판정 지표가 없어 가이드 카운트다운으로 진행한다(3초 버튼은 20초 코스) */
+  const secs = key === 'narrow' ? (sec >= 60 ? 60 : 20) : sec;
+  if (secs >= 60 || key === 'narrow') {
     /* 가이드 드릴 — 시간만 세며 큐를 계속 보여 준다(모음 좁히기는 판정 지표가 없다) */
     DRILL.on = true;
     DRILL.guide = true;
@@ -13598,14 +13600,14 @@ function coachStartDrill(sec) {
     DRILL.key = 'guide-' + key;
     DRILL.count = 0;
     DRILL.target = 1;
-    DRILL.guideSec = 60;
-    DRILL.endAt = performance.now() + 60000;
+    DRILL.guideSec = secs;
+    DRILL.endAt = performance.now() + secs * 1000;
     DRILL.item = { title: info.name, cue: info.cue, goal: null };
     DRILL.msg = info.cue;
     const box = $('drillBox');
     if (box) box.hidden = false;
     txt('drillName', info.name);
-    txt('drillGoal', '⏱ 1분 · ' + info.cue);
+    txt('drillGoal', '⏱ ' + (secs >= 60 ? '1분' : secs + '초') + ' · ' + info.cue);
     txt('drillCount', '—');
     v5DrillPaint();
     slToast('🎯 1분 드릴 시작 · ' + info.name);
