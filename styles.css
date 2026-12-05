@@ -4004,3 +4004,172 @@ body.tab-mode .panel.is-tab-active { animation: tabIn .18s ease-out; }
 .staff-card.is-folded .staff-memo-row { display: none; }
 .staff-card.is-folded { padding-bottom: 8px; }
 .staff-card.is-folded #staffCanvas { height: 0; }
+
+/* ============================================================
+   v7.0.0 — 카메라 2모드 (🧍 전신 긴장·코어 / 😊 얼굴·소리 체크)
+   ============================================================ */
+.cam-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+  margin: 6px 0 8px;
+}
+.cammode {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 46px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1.5px solid var(--line);
+  background: var(--panel-2);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  word-break: keep-all;
+  cursor: pointer;
+  transition: background .16s, border-color .16s, color .16s, box-shadow .16s;
+}
+.cammode .cm-ic { font-size: 17px; line-height: 1; }
+.cammode .cm-tt { font-size: 12.5px; }
+.cammode:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+.cammode.is-on {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 16%, var(--panel)), var(--panel));
+  border-color: var(--accent);
+  color: var(--accent-2);
+  box-shadow: 0 6px 16px -12px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+.cam-card.mode-body .cam-stage { aspect-ratio: 3 / 4; max-height: min(64vh, 520px); }
+.cam-card.mode-body .pos-band,
+.cam-card.mode-body .pos-gauge,
+.cam-card.mode-body .pos-dot { display: none !important; }
+.cam-card.mode-face .pos-band,
+.cam-card.mode-face .pos-gauge { display: none !important; }
+
+/* ---------- 🧍 전신 요약 밴드 ---------- */
+.body-band {
+  margin-top: 7px;
+  display: grid;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.body-band[hidden], .face-band[hidden] { display: none; }
+.bb-top { display: grid; gap: 7px; }
+.bb-core {
+  display: grid;
+  gap: 1px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.bb-core .bb-core-l { font-size: 9.5px; font-weight: 800; letter-spacing: .04em; color: var(--ink-3); }
+.bb-core b { font-size: 17px; font-weight: 900; letter-spacing: -0.02em; color: var(--ink-2); line-height: 1.15; }
+.bb-core .bb-core-s { font-size: 10.5px; line-height: 1.45; color: var(--ink-3); }
+.bb-core.k-good { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 9%, var(--panel)); }
+.bb-core.k-good b { color: var(--accent-2); }
+.bb-core.k-shoulder, .bb-core.k-collapse { border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); background: color-mix(in srgb, var(--amber) 8%, var(--panel)); }
+.bb-core.k-shoulder b, .bb-core.k-collapse b { color: var(--amber); }
+.bb-core.k-near b { color: var(--ink); }
+.bb-badges { display: flex; flex-wrap: wrap; gap: 5px; }
+.bb-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  word-break: keep-all;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink-2);
+}
+.bb-badge.good { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); color: var(--accent-2); }
+.bb-badge.warn { border-color: color-mix(in srgb, #f59e0b 55%, var(--line)); background: color-mix(in srgb, #f59e0b 13%, var(--panel)); color: #b45309; }
+.bb-badge.idle { color: var(--ink-3); }
+.bb-parts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.bb-part { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bbp-n { font-size: 9px; font-weight: 800; color: var(--ink-3); white-space: nowrap; }
+.bbp-v { font-size: 14px; font-weight: 900; line-height: 1.1; color: var(--ink); font-variant-numeric: tabular-nums; }
+.bbp-track { display: block; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--ink-3) 22%, transparent); overflow: hidden; }
+.bbp-track em { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--accent); transition: width .16s linear; }
+.bbp-s { font-size: 8.5px; font-weight: 700; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bb-part.good .bbp-v { color: var(--accent-2); }
+.bb-part.good .bbp-track em { background: #10b981; }
+.bb-part.warn .bbp-v { color: var(--amber); }
+.bb-part.warn .bbp-track em { background: #f59e0b; }
+.bb-note { margin: 0; font-size: 9.5px; line-height: 1.45; color: var(--ink-3); }
+.bb-note.warn { color: var(--rose); font-weight: 700; }
+
+/* ---------- 😊 얼굴·소리 밴드 ---------- */
+.face-band {
+  margin-top: 7px;
+  display: grid;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.fb-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.fb-std { font-size: 11px; font-weight: 900; color: var(--accent-2); white-space: nowrap; }
+.fb-std-tag { font-size: 9.5px; font-weight: 700; color: var(--ink-3); line-height: 1.4; }
+.fb-rows { display: grid; gap: 3px; }
+.fb-sep { margin: 3px 0 1px; font-size: 9px; font-weight: 900; letter-spacing: .06em; color: var(--ink-3); }
+.fb-row {
+  display: grid;
+  grid-template-columns: 52px 8px minmax(0, 1fr) 62px minmax(0, auto);
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+}
+.fb-n { font-size: 10px; font-weight: 800; color: var(--ink-2); white-space: nowrap; }
+.fb-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); }
+.fb-v { font-size: 11.5px; font-weight: 800; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.fb-track { display: block; height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--ink-3) 20%, transparent); overflow: hidden; }
+.fb-track em { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--accent); transition: width .16s linear; }
+.fb-num { font-size: 9px; font-weight: 700; color: var(--ink-3); white-space: nowrap; font-variant-numeric: tabular-nums; max-width: 104px; overflow: hidden; text-overflow: ellipsis; }
+.fb-row.tone-good .fb-dot { background: #0ea5e9; box-shadow: 0 0 0 3px color-mix(in srgb, #0ea5e9 22%, transparent); }
+.fb-row.tone-good .fb-v { color: #0369a1; }
+.fb-row.tone-good .fb-track em { background: #0ea5e9; }
+.fb-row.tone-soft .fb-dot { background: #10b981; }
+.fb-row.tone-soft .fb-v { color: var(--accent-2); }
+.fb-row.tone-soft .fb-track em { background: #10b981; }
+.fb-row.tone-warn .fb-dot { background: #f59e0b; }
+.fb-row.tone-warn .fb-v { color: #b45309; }
+.fb-row.tone-warn .fb-track em { background: #f59e0b; }
+.fb-coach {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  border: 1px dashed color-mix(in srgb, var(--accent) 35%, var(--line));
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.45;
+  color: var(--ink);
+  word-break: keep-all;
+}
+html.theme-dark .fb-row.tone-good .fb-v { color: #7dd3fc; }
+html.theme-dark .fb-row.tone-warn .fb-v { color: #fbbf24; }
+html.theme-dark .bb-badge.warn { color: #fbbf24; }
+
+@media (max-width: 380px) {
+  .fb-row { grid-template-columns: 46px 7px minmax(0, 1fr) 54px; }
+  .fb-num { display: none; }
+}
+
+/* v7 — 폰에서도 카메라 무대를 충분히 크게 (얼굴 4:3 / 전신 3:4) */
+@media (max-width: 639px) {
+  .cam-card.mode-face .cam-stage { aspect-ratio: 4 / 3; max-height: min(38vh, 270px); }
+  .cam-card.mode-body .cam-stage { aspect-ratio: 3 / 4; max-height: min(62vh, 480px); }
+}

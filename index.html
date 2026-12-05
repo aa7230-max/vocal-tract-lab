@@ -46,7 +46,7 @@
     </div>
 
     <div class="bar-meta" id="barMeta">
-      <span class="ver-badge" id="verWeb" title="지금 열려 있는 웹 버전">웹 v6.3.2</span>
+      <span class="ver-badge" id="verWeb" title="지금 열려 있는 웹 버전">웹 v7.0.0</span>
       <span class="ver-badge apk" id="verApk" title="지금 실행 중인 앱(APK) 버전" hidden>앱 —</span>
       <button class="upd-btn" id="btnUpdate" type="button" aria-label="업데이트 확인">🔄 <span>업데이트 확인</span></button>
       <button class="upd-btn hud-btn" id="btnHud55" type="button" aria-pressed="false" aria-label="스테이지 HUD 켜기">🎤 <span>스테이지 HUD</span></button>
@@ -82,9 +82,10 @@
       <div class="seg" id="styleSeg" role="group" aria-label="발성 스타일">
         <button type="button" data-style="classical" class="is-on" aria-pressed="true">성악·클래식</button>
         <button type="button" data-style="belting" aria-pressed="false">벨팅·뮤지컬</button>
+        <button type="button" data-style="marktube" aria-pressed="false">🎤 마크툽 믹스</button>
       </div>
       <button class="mini-btn" id="btnCal" type="button">[아] <span class="cal-1s">1초 </span>보정</button>
-      <button class="mini-btn cam-mini" id="btnCamTop" type="button" aria-pressed="false" aria-label="카메라 라이브 코칭 켜기">📷 카메라</button>
+      <button class="mini-btn cam-mini" id="btnCamTop" type="button" aria-pressed="false" aria-label="전신·얼굴 카메라 라이브 코칭 켜기">🧍 전신·얼굴</button>
       <button class="mini-btn quiet" id="btnTools" type="button" aria-expanded="false">연습 도구 ▾</button>
       <span class="cal-toast" id="calToast" role="status"></span>
     </div>
@@ -131,12 +132,12 @@
         </div>
       </div>
       <div class="pb-chips" id="pbChips">
-        <button class="pchip is-on" type="button" data-panel="glottis" aria-pressed="true" aria-current="true">🫁 성대·접촉</button>
+        <button class="pchip is-on" type="button" data-panel="tools" aria-pressed="true" aria-current="true">🧍 전신·얼굴</button>
+        <button class="pchip" type="button" data-panel="glottis" aria-pressed="false">🫁 성대·접촉</button>
         <button class="pchip" type="button" data-panel="core" aria-pressed="false">🏋️ 코어·정렬</button>
         <button class="pchip" type="button" data-panel="mouth" aria-pressed="false">👅 입안·혀</button>
         <button class="pchip" type="button" data-panel="passaggio" aria-pressed="false">⚡ 빠사지오</button>
         <button class="pchip" type="button" data-panel="trill" aria-pressed="false">〰️ 립트릴</button>
-        <button class="pchip" type="button" data-panel="tools" aria-pressed="false">📷 카메라</button>
         <button class="pchip" type="button" data-panel="coach" aria-pressed="false">💬 코치</button>
       </div>
       <p class="pb-hint" id="pbHint">탭을 누르면 그 화면만 열립니다 · ‘모두 펼치기’는 7칸을 한 번에</p>
@@ -418,10 +419,10 @@
       <section class="panel" data-panel="tools" aria-labelledby="pnToolsTitle" hidden>
         <header class="panel-head">
           <div>
-            <h2 id="pnToolsTitle">📷 카메라·도구</h2>
-            <p>얼굴 라이브 · 녹화 복기 · 피아노 · 코치 · 파형</p>
+            <h2 id="pnToolsTitle">🧍 전신·얼굴</h2>
+            <p>전신 긴장·코어 · 얼굴·소리 체크 · 녹화 복기 · 피아노</p>
           </div>
-          <span class="badge ghost">선택 칸</span>
+          <span class="badge ghost" id="camPanelBadge">v7.0</span>
         </header>
         <div class="panel-body" data-slot="tools"></div>
       </section>
@@ -447,13 +448,23 @@
         <section class="card cam-card" id="camCard" aria-label="카메라 라이브 코칭">
           <header class="card-head cam-head">
             <div>
-              <h2>얼굴 라이브</h2>
-              <p>입술 · 광대 · 고개를 실시간 추적</p>
+              <h2 id="camCardTitle">전신 긴장·코어</h2>
+              <p id="camCardSub">어깨·목·골반·다리 긴장과 코어 지지를 33관절로 추적</p>
             </div>
             <div class="badge-col">
               <span class="badge ghost" id="camStatusBadge">카메라 꺼짐</span>
             </div>
           </header>
+
+          <!-- v7.0 — 카메라 2모드: 전신(긴장·코어) / 얼굴(소리 체크) -->
+          <div class="cam-modes" id="camModes" role="group" aria-label="카메라 모드">
+            <button class="cammode is-on" id="camModeBody" type="button" data-mode="body" aria-pressed="true">
+              <span class="cm-ic" aria-hidden="true">🧍</span><span class="cm-tt">전신 긴장·코어</span>
+            </button>
+            <button class="cammode" id="camModeFace" type="button" data-mode="face" aria-pressed="false">
+              <span class="cm-ic" aria-hidden="true">😊</span><span class="cm-tt">얼굴·소리 체크</span>
+            </button>
+          </div>
 
           <div class="cam-stage" id="camStage">
             <video id="camVideo" playsinline muted autoplay aria-label="전면 카메라 거울 화면"></video>
@@ -462,8 +473,10 @@
 
             <div class="cam-placeholder" id="camPlaceholder">
               <span class="cam-ph-ic" aria-hidden="true">📷</span>
-              <b>내 얼굴을 보면서 연습</b>
-              <span>켜면 입 모양·광대·고개 각도를 영상 위에 그려 드려요</span>
+              <b id="camPhBody">전신을 보면서 연습</b>
+              <b id="camPhFace" hidden>내 얼굴을 보면서 연습</b>
+              <span id="camPhSubBody">폰을 세워 두고 머리부터 발까지 한 화면에 담으면 어깨·목·골반 긴장과 코어 지지를 그려 드려요</span>
+              <span id="camPhSubFace" hidden>켜면 광대·입꼬리·입모양과 소리의 전방 배출·무게감을 함께 봐요</span>
               <button class="btn primary cam-on" id="btnCamOn" type="button">카메라 켜기</button>
               <button class="btn quiet cam-fix" id="btnCamFix" type="button" hidden>🔄 카메라 다시 시도</button>
               <p class="cam-embed" id="camEmbed" hidden>
@@ -490,6 +503,42 @@
               <span id="camBaseTxt">2초 기준점 측정 중…</span>
             </div>
 
+          </div>
+
+          <!-- v7.0 — 🧍 전신 요약 (긴장 부위 배지 + 코어 활성화 판정) -->
+          <div class="body-band" id="bodyBand">
+            <div class="bb-top">
+              <div class="bb-core k-wait" id="bbCore">
+                <span class="bb-core-l">코어 활성화</span>
+                <b id="bbCoreWord">측정 전</b>
+                <span class="bb-core-s" id="bbCoreSub">머리부터 발까지 한 화면에 담으면 어깨·목·골반·코어를 봅니다</span>
+              </div>
+              <div class="bb-badges" id="bbBadges"><span class="bb-badge idle">카메라를 켜면 배지가 뜹니다</span></div>
+            </div>
+            <div class="bb-parts">
+              <div class="bb-part" id="bbSh"><span class="bbp-n">어깨</span><b class="bbp-v">—</b><i class="bbp-track"><em></em></i><span class="bbp-s">—</span></div>
+              <div class="bb-part" id="bbNeck"><span class="bbp-n">목·고개</span><b class="bbp-v">—</b><i class="bbp-track"><em></em></i><span class="bbp-s">—</span></div>
+              <div class="bb-part" id="bbHip"><span class="bbp-n">골반·척추</span><b class="bbp-v">—</b><i class="bbp-track"><em></em></i><span class="bbp-s">—</span></div>
+              <div class="bb-part" id="bbLeg"><span class="bbp-n">다리</span><b class="bbp-v">—</b><i class="bbp-track"><em></em></i><span class="bbp-s">—</span></div>
+            </div>
+            <p class="bb-note" id="bbNote">영상 뼈대에서 계산한 추정입니다 · 의학적 진단이 아닙니다.</p>
+          </div>
+
+          <!-- v7.0 — 😊 얼굴 3시각 + 소리 2음향 체크 -->
+          <div class="face-band" id="faceBand" hidden>
+            <div class="fb-head">
+              <span class="fb-std" id="fbStd">🎤 마크툽 믹스 기준</span>
+              <span class="fb-std-tag" id="fbStdTag">고음에서 입 더 열지 않기 · 살짝 물고 광대 위로</span>
+            </div>
+            <div class="fb-rows">
+              <div class="fb-row tone-idle" id="fbCheek"><span class="fb-n">광대</span><i class="fb-dot"></i><b class="fb-v">측정 전</b><i class="fb-track"><em></em></i><span class="fb-num"></span></div>
+              <div class="fb-row tone-idle" id="fbCorner"><span class="fb-n">입꼬리</span><i class="fb-dot"></i><b class="fb-v">측정 전</b><i class="fb-track"><em></em></i><span class="fb-num"></span></div>
+              <div class="fb-row tone-idle" id="fbMouth"><span class="fb-n">입모양</span><i class="fb-dot"></i><b class="fb-v">측정 전</b><i class="fb-track"><em></em></i><span class="fb-num"></span></div>
+              <div class="fb-sep">소리</div>
+              <div class="fb-row tone-idle" id="fbFwd"><span class="fb-n">전방 배출</span><i class="fb-dot"></i><b class="fb-v">마이크를 켜면 측정</b><i class="fb-track"><em></em></i><span class="fb-num"></span></div>
+              <div class="fb-row tone-idle" id="fbWeight"><span class="fb-n">무게감</span><i class="fb-dot"></i><b class="fb-v">마이크를 켜면 측정</b><i class="fb-track"><em></em></i><span class="fb-num"></span></div>
+            </div>
+            <p class="fb-coach" id="fbCoach">중간~좁은 입 · 앞쪽으로 살짝 물며 광대 위로</p>
           </div>
 
           <!-- v6.3 — 카메라 뷰 아래 큰 포지션 게이지 (입·광대·고개 달성도) -->
@@ -1824,6 +1873,8 @@
   <details class="guide">
     <summary>이 화면 읽는 법</summary>
     <div class="guide-body">
+      <p><b>🧍 전신 / 😊 얼굴 두 모드(v7.0)</b> — 카메라 칸 맨 위의 큰 스위치로 바꿉니다. <b>🧍 전신 긴장·코어</b>는 폰을 세워 두고 머리부터 발까지 한 화면에 담으면 몸의 33개 관절을 얇은 선·점으로 그립니다. 관절 색은 <b>파랑(이완) → 민트(정상) → 호박(주의) → 빨강(긴장)</b>이고, 어깨가 귀 쪽으로 솟으면 귀-어깨 사이에 화살표가 뜹니다. 아래 카드에는 <b>코어 활성화: 좋음 / 어깨 개입 / 축 무너짐</b>과 <b>⚠️ 오른쪽 어깨 긴장 · ✅ 목·척추 정렬 · 💪 코어 지지 활성</b> 같은 배지, 어깨·목·골반·다리 긴장 %가 나옵니다. 소리를 내는 동안 어깨가 내려간 채 흉곽-골반 축이 무너지지 않는지로 코어를 판정하므로, 마이크도 함께 켜 두세요. <b>😊 얼굴·소리 체크</b>는 광대·입꼬리·입모양 3가지 시각 점검과 소리의 <b>전방 배출(2.2–4kHz)</b>·<b>무게감(저역 눌림·무게중심)</b> 2가지 음향 점검을 상태어와 막대로 보여 줍니다. 파란 점이면 그 항목이 지금 기준에 맞는다는 뜻입니다.</p>
+      <p><b>🎤 마크툽 믹스 기준(v7.0)</b> — 위쪽 장르 선택에 <b>성악·클래식 / 벨팅·뮤지컬 / 🎤 마크툽 믹스</b> 세 가지가 있습니다. 마크툽 믹스는 <b>고음에서 입을 더 벌리지 않고 중간~좁은 세로 개방을 유지하며, 입꼬리를 옆으로 찢지 않고 광대(윗볼)를 살짝 걸어 앞으로 쏘는</b> 모양을 이상적으로 봅니다. 전신에서는 고음에서도 어깨 솟음·목 전방 돌출·턱 들림이 0에 가깝고 흉곽·코어가 상체를 붙들고 있는지를 엄격하게 보고, 소리는 무거운 저역·후두 눌림 없이 2.5–4kHz 링이 앞으로 뻗는지를 봅니다. 같은 입모양도 성악 기준에서는 '조금 좁음', 마크툽 기준에서는 '적정'으로 판정이 갈립니다.</p>
       <p><b>환한 화면이 기본(v6.3.2)</b> — 폰이 다크 모드여도 앱은 언제나 밝은 화면으로 열립니다. 밝은 화면이 눈부실 때만 위쪽 아주 작은 <b>☀️ 라이트 / 🌙 다크</b> 버튼을 눌러 어두운 화면으로 바꿀 수 있고, 그 선택은 이 기기에 기억됩니다(vtl.theme.v1).</p>
       <p><b>화면 전환(v6.3.1)</b>은 화면 맨 위 바입니다. <b>성대·접촉 / 코어·정렬 / 입안·혀 / 빠사지오 / 립트릴 / 카메라 / 코치</b> 일곱 탭 중 하나를 누르면 <b>그 화면만</b> 열리고, 누른 화면의 맨 위로 바로 이동해 아래로 길게 내리지 않아도 됩니다. 지금 켜진 탭은 초록으로 표시되고, 선택은 이 기기에 기억됩니다. <b>모두 펼치기</b>를 누르면 일곱 칸이 세로로 한꺼번에 펼쳐지고(그때는 탭을 눌러 그 칸으로 이동), <b>한 칸씩</b>으로 다시 탭 전환으로 돌아옵니다. 칸을 감춰도 기능이 없어지는 게 아니라 화면에서만 잠시 감춥니다.</p>
       <p><b>오선지 접기</b>: 실시간 오선지 오른쪽의 <b>▾ 접기</b>를 누르면 오선지 몸통을 접어 지금 음 한 줄만 남깁니다. 화면 전환으로 작업 칸을 볼 때 세로 공간을 아끼고 싶으면 접어 두세요. 접힘 상태도 이 기기에 기억됩니다.</p>
