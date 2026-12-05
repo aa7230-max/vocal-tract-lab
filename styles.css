@@ -3280,3 +3280,16 @@ body.panel-mode #anatomyCard { display: none; }
   .pchip { font-size: 9.5px; padding: 0 9px; min-height: 32px; }
 }
 body.panel-mode #rxOpen { display: none; }
+
+/* v6.1 — 스크롤하면 상단 바가 접혀 '칸 선택'과 지금 조언만 남는다.
+   (폰·폴드에서 헤더가 화면 절반을 늘 덮지 않도록) */
+body.is-scrolled .bar-top,
+body.is-scrolled .bar-meta,
+body.is-scrolled .bar-controls,
+body.is-scrolled .status-row,
+body.is-scrolled .embed-note { display: none; }
+@media (max-width: 899px) {
+  body.is-scrolled .pb-hint { display: none; }
+  body.is-scrolled .panelbar { margin-top: 4px; padding-top: 5px; }
+  body.is-scrolled .hero-row { margin-top: 0; }
+}

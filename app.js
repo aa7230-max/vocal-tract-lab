@@ -12553,6 +12553,15 @@ function panelBoot() {
   });
   const fs = $('focusDrillStop');
   if (fs) fs.addEventListener('click', v5DrillStop);
+  /* v6.1 — 스크롤하면 상단 바를 접어 칸 선택·지금 조언만 남긴다 */
+  let scrRaf = 0;
+  window.addEventListener('scroll', () => {
+    if (scrRaf) return;
+    scrRaf = requestAnimationFrame(() => {
+      scrRaf = 0;
+      document.body.classList.toggle('is-scrolled', window.scrollY > 120);
+    });
+  }, { passive: true });
 }
 
 function focusBoot() { panelBoot(); }   /* boot()가 부르는 기존 이름 유지 */
@@ -12659,9 +12668,17 @@ function trillAnalyze() {
   }
   let hz = null, reg = 0;
   if (bestLag && bestR > 0.22 && rms > 0.004) {
-    const i = bestLag - lo;
-    const r0 = i > 0 ? rs[i - 1] : bestR;
-    const r2 = i + 1 < rs.length ? rs[i + 1] : bestR;
+    /* 2주기·3주기 지연도 상관이 높아 배음(저주파)으로 잘못 잡힌다 —
+       최고 상관의 90% 이상인 가장 짧은 지연을 기본 주기로 고른다 */
+    const floorR = Math.max(0.22, bestR * 0.97);
+    let pickIdx = bestLag - lo;
+    for (let i = 0; i < rs.length; i++) {
+      if (rs[i] >= floorR) { pickIdx = i; break; }
+    }
+    bestLag = lo + pickIdx;
+    bestR = rs[pickIdx];
+    const r0 = pickIdx > 0 ? rs[pickIdx - 1] : bestR;
+    const r2 = pickIdx + 1 < rs.length ? rs[pickIdx + 1] : bestR;
     const den = r0 - 2 * bestR + r2;
     const delta = Math.abs(den) > 1e-9 ? clamp((0.5 * (r0 - r2)) / den, -0.5, 0.5) : 0;
     hz = TRILL_RATE / (bestLag + delta);
